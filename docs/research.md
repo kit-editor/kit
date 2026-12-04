@@ -26,7 +26,7 @@
 - **IntelliJ**: perfecte navigatie, maar JVM, 2–4 GB, trage startup, en de UI is gebouwd rond *editing*, niet rond *reviewen van agent-output*.
 - **Zed**: snel en mooi, maar Kotlin loopt via het officiële **JetBrains kotlin-lsp** (pre-alpha, gebouwd op IntelliJ, JVM, standaard 2 GB heap). Dat is exact het probleem dat we willen vermijden.
 - **VS Code / Cursor**: Electron.
-- **Fleet**: JVM-backend, en intussen stopgezet.
+- **Fleet**: JVM-backend, dus hetzelfde geheugenprobleem.
 
 Het gat: *een read-only code-browser die snel is, Kotlin/Vue goed genoeg begrijpt om door te klikken, en gemaakt is om agent-werk te reviewen en annotaties terug te sturen.* Dat is een veel kleinere scope dan een IDE, en daarom haalbaar.
 
