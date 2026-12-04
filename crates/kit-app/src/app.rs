@@ -83,6 +83,8 @@ pub struct KitApp {
     toast: Option<SharedString>,
     _toast_task: Task<()>,
     index_error: Option<SharedString>,
+    /// A file asked for (command line, "Open in") before indexing finished.
+    pub pending_open: Option<crate::launch::Request>,
     _index_task: Task<()>,
     _usages_task: Task<()>,
 }
@@ -155,6 +157,7 @@ impl KitApp {
             toast: None,
             _toast_task: Task::ready(()),
             index_error: None,
+            pending_open: None,
             _index_task: index_task,
             _usages_task: Task::ready(()),
         }
@@ -181,7 +184,32 @@ impl KitApp {
             }
             Err(e) => self.index_error = Some(format!("indexeren mislukt: {e}").into()),
         }
+        if self.index.is_some()
+            && let Some(req) = self.pending_open.take()
+        {
+            self.open_request(req, window, cx);
+        }
         cx.notify();
+    }
+
+    /// Open a file from outside (command line, T3's "Open in"), once the index is there.
+    pub fn open_request(&mut self, req: crate::launch::Request, window: &mut Window, cx: &mut Context<Self>) {
+        if self.index.is_none() {
+            self.pending_open = Some(req);
+            return;
+        }
+        let Some(path) = req.file() else { return };
+        let rel = path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().to_string();
+        match self.tree_files.get(&SharedString::from(rel)).copied() {
+            Some(file) => {
+                let loc = Loc { file, line: req.line.unwrap_or(1).saturating_sub(1), col: req.col.unwrap_or(1).saturating_sub(1) };
+                self.jump(loc, window, cx);
+            }
+            None => {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                self.flash(format!("{name} zit niet in de index (alleen Kotlin, Java, TS en Vue)"), cx);
+            }
+        }
     }
 
     // ── navigation ────────────────────────────────────────────────────────────

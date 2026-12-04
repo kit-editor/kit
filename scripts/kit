@@ -1,7 +1,7 @@
 #!/bin/sh
-# Open a folder in the Kit.app bundle (Dock icon included): scripts/kit [folder]
+# Development launcher: open a folder or file[:line] in target/release/Kit.app (Dock icon
+# included). The installed command is `kit` (scripts/install.sh).
 set -eu
 APP="$(cd "$(dirname "$0")/.." && pwd)/target/release/Kit.app"
 [ -d "$APP" ] || "$(dirname "$0")/bundle.sh" >/dev/null
-DIR="$(cd "${1:-.}" && pwd)"
-open -n "$APP" --args "$DIR"
+exec "$APP/Contents/MacOS/kit" "${@:-.}"

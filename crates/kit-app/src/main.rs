@@ -3,6 +3,7 @@
 mod app;
 mod definitions;
 mod icons;
+mod launch;
 mod palette;
 mod settings;
 mod tree;
@@ -108,44 +109,117 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-fn main() {
-    // An explicit folder, or the working directory when started from a shell. Launched from
-    // Finder / the Dock the cwd is "/": ask for a folder instead of indexing the whole disk.
-    let root = std::env::args()
-        .nth(1)
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::current_dir().ok().filter(|d| d.parent().is_some()))
-        .map(|r| r.canonicalize().unwrap_or(r));
+/// Open project windows, so a request for a file lands in the window that indexed it.
+#[derive(Default)]
+struct Projects(Vec<(std::path::PathBuf, WeakEntity<app::KitApp>, AnyWindowHandle)>);
 
+impl Global for Projects {}
+
+fn main() {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
+    let mut req = launch::parse_args(std::env::args().skip(1), &cwd);
+    // From a shell without arguments: the working directory. From Finder / the Dock the cwd
+    // is "/": ask for a folder instead of indexing the whole disk.
+    if req.is_empty() && cwd.parent().is_some() {
+        req.target = Some(cwd.canonicalize().unwrap_or(cwd));
+    }
+
+    // `kit …` while Kit runs: hand the request over and stop.
+    if !req.is_empty() && launch::forward(&req) {
+        return;
+    }
+    // Called as a command (terminal, T3's "Open in") from the installed app: start it through
+    // LaunchServices, so it gets its own Dock icon and outlives the caller.
+    if let Some(bundle) = launch::bundle_path()
+        && std::os::unix::process::parent_id() != 1
+        && !req.is_empty()
+    {
+        let mut args: Vec<String> = Vec::new();
+        args.extend(req.root.iter().map(|r| r.display().to_string()));
+        if let Some(l) = req.line {
+            args.extend(["--line".to_string(), l.to_string()]);
+        }
+        if let Some(c) = req.col {
+            args.extend(["--column".to_string(), (c - 1).to_string()]);
+        }
+        args.extend(req.target.iter().map(|t| t.display().to_string()));
+        let launched = std::process::Command::new("/usr/bin/open").arg("-n").arg(&bundle).arg("--args").args(&args).status();
+        if launched.is_ok_and(|s| s.success()) {
+            return;
+        }
+    }
+
+    let listener = launch::listen();
     gpui_kit::application()
         .with_assets(AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             bind_keys(cx);
-            cx.activate(true);
-            match root.clone() {
-                Some(root) => open_main_window(root, cx),
-                None => {
-                    let picked = cx.prompt_for_paths(PathPromptOptions {
-                        files: false,
-                        directories: true,
-                        multiple: false,
-                        prompt: Some("Open in Kit".into()),
-                    });
-                    cx.spawn(async move |cx| {
-                        let root = picked.await.ok().and_then(|r| r.ok()).flatten().and_then(|p| p.into_iter().next());
-                        _ = cx.update(|cx| match root {
-                            Some(root) => open_main_window(root, cx),
-                            None => cx.quit(),
-                        });
-                    })
-                    .detach();
+            cx.set_global(Projects::default());
+            cx.on_window_closed(|cx, closed| {
+                cx.global_mut::<Projects>().0.retain(|(_, _, w)| w.window_id() != closed);
+                if cx.windows().is_empty() {
+                    launch::remove_socket();
+                    cx.quit();
                 }
+            })
+            .detach();
+            if let Some(listener) = listener {
+                let listener = std::sync::Arc::new(listener);
+                cx.spawn(async move |cx| {
+                    loop {
+                        let l = listener.clone();
+                        match cx.background_spawn(async move { launch::accept(&l) }).await {
+                            Some(req) => _ = cx.update(|cx| open_request(req, cx)),
+                            None => cx.background_executor().timer(std::time::Duration::from_millis(200)).await,
+                        }
+                    }
+                })
+                .detach();
+            }
+            cx.activate(true);
+            if !req.is_empty() {
+                open_request(req.clone(), cx);
+            } else {
+                let picked = cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some("Open in Kit".into()),
+                });
+                cx.spawn(async move |cx| {
+                    let root = picked.await.ok().and_then(|r| r.ok()).flatten().and_then(|p| p.into_iter().next());
+                    _ = cx.update(|cx| match root {
+                        Some(root) => open_request(launch::Request { target: Some(root), ..Default::default() }, cx),
+                        None => cx.quit(),
+                    });
+                })
+                .detach();
             }
         });
 }
 
-fn open_main_window(root: std::path::PathBuf, cx: &mut App) {
+/// Show `req` in the window of its project, opening one if needed.
+fn open_request(req: launch::Request, cx: &mut App) {
+    cx.activate(true);
+    let open: Vec<_> = cx.global::<Projects>().0.iter().filter(|(_, app, _)| app.upgrade().is_some()).cloned().collect();
+    let mut known: Vec<_> = open.iter().map(|(root, _, _)| root.clone()).collect();
+    known.extend(launch::recent_roots());
+    let Some(root) = launch::resolve_root(&req, &known) else { return };
+    if let Some((_, app, window)) = open.into_iter().find(|(r, _, _)| *r == root)
+        && let Some(app) = app.upgrade()
+    {
+        _ = window.update(cx, |_, window, cx| {
+            window.activate_window();
+            app.update(cx, |this, cx| this.open_request(req, window, cx));
+        });
+        return;
+    }
+    open_main_window(root, req, cx);
+}
+
+fn open_main_window(root: std::path::PathBuf, req: launch::Request, cx: &mut App) {
+    launch::remember_root(&root);
     let title = format!("Kit — {}", root.file_name().and_then(|n| n.to_str()).unwrap_or("workspace"));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
@@ -159,6 +233,14 @@ fn open_main_window(root: std::path::PathBuf, cx: &mut App) {
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| app::KitApp::new(root, window, cx)))
-        .expect("failed to open window");
+    let r = root.clone();
+    let (window, app) = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| {
+            let mut app = app::KitApp::new(r, window, cx);
+            app.pending_open = Some(req);
+            app
+        })
+    })
+    .expect("failed to open window");
+    cx.global_mut::<Projects>().0.push((root, app.downgrade(), window));
 }

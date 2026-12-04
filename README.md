@@ -35,9 +35,18 @@ Rust · GPUI + GPUI Kit · tree-sitter + eigen resolver · optionele SCIP-index 
 ## Kit starten
 
 ```sh
-scripts/bundle.sh                     # bouwt target/release/Kit.app (met icoon)
-scripts/kit ~/projects/marcando-platform   # opent een map in Kit.app
+scripts/install.sh --t3 trae   # /Applications/Kit.app + `kit` (en `trae`, zie hieronder)
+kit ~/projects/marcando-platform            # een map
+kit src/main/kotlin/Foo.kt:42               # een bestand op een regel (ook --goto pad:regel:kolom)
 ```
+
+Er draait één Kit, met een venster per project. Een volgende `kit …` geeft het bestand door aan
+dat venster: aan het project dat het bevat (open vensters eerst, dan recente projecten), anders aan
+de git-repo van het bestand. Ontwikkelen zonder installeren: `scripts/bundle.sh` en `scripts/kit`.
+
+**T3 Code "Open in".** T3 heeft een vaste lijst editors en toont er een als zijn commando op de PATH
+staat. `install.sh --t3 trae` zet een `trae`-commando dat Kit opent, dus Kit staat in T3 als
+"Trae". T3 roept het aan als `trae --goto pad:regel:kolom` of `trae --new-window map`.
 
 Zonder map (bv. vanuit Finder of het Dock) vraagt Kit welke map het moet openen.
 
