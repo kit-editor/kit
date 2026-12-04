@@ -1,0 +1,6 @@
+# Agents
+
+- This repo has no Jira. Commit messages need no Jira key; write a plain summary line.
+- Install the app with `scripts/install.sh --t3 trae` (builds `Kit.app`, copies it to `/Applications`, writes the `kit` and `trae` shims).
+- `cargo test --workspace --exclude kotlin-grammar-check`; that crate needs `--features` to build.
+- User data lives in `~/Library/Application Support/Kit/`. Set `KIT_SETTINGS=<dir>/settings.json` to test against a scratch data dir instead.

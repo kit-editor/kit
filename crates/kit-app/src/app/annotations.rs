@@ -26,7 +26,7 @@ impl LineDecorationProvider for NoteMarks {
             let band = self.0.iter().any(|s| s.cols.is_none() && s.covers(row32));
             let mut mark = LineDecoration::new(row);
             if band {
-                mark = mark.with_background(color.opacity(0.08));
+                mark = mark.with_background(color.opacity(0.16));
             }
             if marker {
                 mark = mark.with_gutter_icon(Lucide::MessageSquareText.path(), color);
