@@ -745,19 +745,29 @@ impl KitApp {
         let results_open = self.results_open;
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let mut bar = h_flex().size_full().gap_2().pr_2().pl_3().text_sm();
+        let mut bar = h_flex().size_full().gap_1().pr_2().pl_2().text_sm();
         let n = crumbs.len();
-        for (i, (icon, label)) in crumbs.into_iter().enumerate() {
+        let hover = theme.list_hover;
+        for (i, (icon, label, target)) in crumbs.into_iter().enumerate() {
             if i > 0 {
                 bar = bar.child(div().text_color(muted).child("/"));
             }
             let last = i + 1 == n;
             bar = bar.child(
                 h_flex()
+                    .id(("crumb", i))
                     .gap_1p5()
                     .flex_none()
+                    .px_1()
+                    .py_0p5()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover))
                     .when(!last, |d| d.text_color(muted))
                     .when(last, |d| d.font_weight(FontWeight::MEDIUM))
+                    // A click here is not a window drag.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |this, _, _, cx| this.reveal_in_tree(target.clone(), cx)))
                     .child(icon)
                     .child(label),
             );
@@ -785,28 +795,60 @@ impl KitApp {
             .child(bar)
     }
 
-    fn breadcrumb(&self, cx: &App) -> Vec<(AnyElement, SharedString)> {
+    /// (icon, label, tree item to reveal); the project crumb has no tree item.
+    fn breadcrumb(&self, cx: &App) -> Vec<(AnyElement, SharedString, Option<SharedString>)> {
         let project = self.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let folder = |cx: &App| gpui_kit::component::Icon::new(IconName::Folder).small().text_color(cx.theme().muted_foreground).into_any_element();
-        let mut out: Vec<(AnyElement, SharedString)> = vec![(folder(cx), project.into())];
+        let mut out: Vec<(AnyElement, SharedString, Option<SharedString>)> = vec![(folder(cx), project.into(), None)];
         let (Some(index), Some(f)) = (&self.index, self.current()) else { return out };
         let path = index.files[f as usize].path.to_string_lossy().to_string();
         let parts: Vec<&str> = path.split('/').collect();
+        // The tree row for the first `k` path parts: collapsed chains (a/b/c, x.y.z) are one
+        // row keyed by their last folder, so take the first existing row at or below it.
+        let dir_id = |k: usize| {
+            (k..parts.len())
+                .map(|j| SharedString::from(format!("dir:{}", parts[..j].join("/"))))
+                .find(|id| self.tree_icons.contains_key(id))
+        };
         if parts.len() > 1 {
-            out.push((icons::icon("folder", cx), parts[0].to_string().into()));
+            out.push((icons::icon("folder", cx), parts[0].to_string().into(), dir_id(1)));
         }
         // Deepest module (a directory with a build file) below the repo folder.
-        if let Some(module) = (2..parts.len())
+        if let Some(k) = (2..parts.len())
             .rev()
-            .map(|k| parts[..k].join("/"))
-            .find(|dir| self.tree_icons.get(&SharedString::from(format!("dir:{dir}"))) == Some(&"module"))
+            .find(|&k| self.tree_icons.get(&SharedString::from(format!("dir:{}", parts[..k].join("/")))) == Some(&"module"))
         {
-            let name = module.rsplit('/').next().unwrap_or(&module).to_string();
-            out.push((icons::icon("module", cx), name.into()));
+            out.push((icons::icon("module", cx), parts[k - 1].to_string().into(), dir_id(k)));
         }
         let file = parts.last().copied().unwrap_or_default().to_string();
-        out.push((icons::icon(icons::file_icon(index, f), cx), file.into()));
+        out.push((icons::icon(icons::file_icon(index, f), cx), file.into(), Some(path.into())));
         out
+    }
+
+    /// Breadcrumb click: show that folder (opened) or file in the tree.
+    fn reveal_in_tree(&mut self, id: Option<SharedString>, cx: &mut Context<Self>) {
+        self.sidebar_open = true;
+        self.settings_open = false;
+        let file_id: Option<SharedString> = self
+            .current()
+            .zip(self.index.as_ref())
+            .map(|(f, index)| index.files[f as usize].path.to_string_lossy().to_string().into());
+        self.tree_state.update(cx, |t, cx| {
+            let Some(id) = id else {
+                t.set_selected_index(None, cx);
+                t.scroll_to_item(0, ScrollStrategy::Top);
+                return;
+            };
+            // Revealing the open file expands every folder on its path, the clicked one too.
+            if let Some(file_id) = &file_id {
+                t.reveal_item(file_id, ScrollStrategy::Center, cx);
+            }
+            t.reveal_item(&id, ScrollStrategy::Top, cx);
+            if let Some(ix) = t.index_of(&id) {
+                t.set_selected_index(Some(ix), cx);
+            }
+        });
+        cx.notify();
     }
 
     /// No file open: the main shortcuts, like IntelliJ's empty editor, plus index stats.
