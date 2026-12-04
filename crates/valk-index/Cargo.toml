@@ -1,0 +1,15 @@
+[package]
+name = "valk-index"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+tree-sitter.workspace = true
+tree-sitter-kotlin-sg.workspace = true
+tree-sitter-java.workspace = true
+tree-sitter-typescript.workspace = true
+ignore.workspace = true
+rayon.workspace = true
+nucleo-matcher.workspace = true
+anyhow.workspace = true

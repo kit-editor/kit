@@ -1,0 +1,18 @@
+[package]
+name = "kotlin-grammar-check"
+description = "Parse every .kt file with ONE Kotlin grammar and report error rates. Both grammar crates export the same C symbol (tree_sitter_kotlin), so enable exactly one feature per build."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[features]
+ng = ["dep:tree-sitter-kotlin-ng"]
+fwcd = ["dep:tree-sitter-kotlin-sg"]
+
+[dependencies]
+tree-sitter.workspace = true
+tree-sitter-kotlin-ng = { workspace = true, optional = true }
+tree-sitter-kotlin-sg = { workspace = true, optional = true }
+ignore.workspace = true
+rayon.workspace = true

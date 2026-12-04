@@ -4,11 +4,11 @@
 
 **Een snelle, native code-browser om agent-werk te lezen, te navigeren en te reviewen.** Voor Kotlin/Java, TypeScript/Vue en HTML/CSS, zonder JVM en zonder Electron.
 
-> Status: onderzoeksfase. Zie [docs/research.md](docs/research.md).
+> Status: spike. Onderzoek: [docs/research.md](docs/research.md) · beslissingen: [docs/decisions.md](docs/decisions.md) · eerste meting: [docs/spike-01-index.md](docs/spike-01-index.md).
 
 ## Waarom
 
-AI-agents (Claude Code, Codex, T3 Code) schrijven steeds meer van onze code. Wat we nog nodig hebben is een snelle manier om die code te *lezen*: doorklikken zoals in IntelliJ, diffs bekijken over worktrees heen en opmerkingen terugsturen naar de agent. IntelliJ is daarvoor te zwaar (2–4 GB). Zed is snel, maar zijn Kotlin-ondersteuning draait weer op een JVM-language server.
+AI-agents (Claude Code, Codex, T3 Code) schrijven steeds meer van onze code. Wat we nog nodig hebben is een snelle manier om die code te *lezen*: overzicht over de hele codebase, doorklikken zoals in IntelliJ (classes, implementaties, usages) en opmerkingen terugsturen naar de agent. IntelliJ is daarvoor te zwaar (2–4 GB). Zed is snel, maar zijn Kotlin-ondersteuning draait weer op een JVM-language server.
 
 ## Requirements
 
@@ -23,8 +23,16 @@ AI-agents (Claude Code, Codex, T3 Code) schrijven steeds meer van onze code. Wat
 9. Snelle file search
 10. Find usages
 11. Basis-git: worktrees bekijken
-12. Diff-viewer
+12. ~~Diff-viewer~~ (geschrapt voor v1, zie decisions.md)
 
 ## Voorgestelde stack
 
-Rust · GPUI + GPUI Kit · tree-sitter + eigen resolver · optionele SCIP-index (CI) · tsgo voor TS · nucleo / ripgrep-libs · git CLI/gix · imara-diff · lokale MCP-server voor agents.
+Rust · GPUI + GPUI Kit · tree-sitter + eigen resolver · optionele SCIP-index (CI) · tsgo voor TS · nucleo / ripgrep-libs · git CLI/gix · lokale MCP-server voor agents.
+
+## Probe uitproberen
+
+```sh
+cargo build --release -p valk-probe
+target/release/valk-probe <repo> stats
+target/release/valk-probe <repo>            # REPL: class Foo · file foo · impls Foo · usages Foo · def path:line:col
+```
