@@ -8,7 +8,6 @@ use gpui_kit::component::input::FoldRange;
 
 /// IntelliJ's default tab limit.
 pub const MAX_TABS: usize = 10;
-const TAB_BAR_H: Pixels = px(36.);
 
 pub struct Tab {
     pub file: FileId,
@@ -191,7 +190,9 @@ impl KitApp {
         }
     }
 
-    pub(super) fn render_tab_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// The tabs, in the toolbar: rounded, the active one filled (like Zed / Safari). Empty
+    /// space around them still drags the window.
+    pub(super) fn render_tabs(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let index = self.index.clone()?;
         if self.tabs.is_empty() {
             return None;
@@ -201,7 +202,7 @@ impl KitApp {
             .iter()
             .map(|t| index.files[t.file as usize].path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
             .collect();
-        let mut bar = h_flex().id("tabs").size_full().overflow_x_scroll().track_scroll(&self.tab_scroll);
+        let mut bar = h_flex().id("tabs").flex_1().min_w_0().h_full().gap_1().overflow_x_scroll().track_scroll(&self.tab_scroll);
         for (ix, tab) in self.tabs.iter().enumerate() {
             let active = self.active == Some(ix);
             let path = index.files[tab.file as usize].path.to_string_lossy().to_string();
@@ -211,7 +212,7 @@ impl KitApp {
                 .flatten();
             let icon = icons::icon(icons::file_icon(&index, tab.file), cx);
             let theme = cx.theme();
-            let (muted, fg, accent, hover, border) = (theme.muted_foreground, theme.foreground, theme.primary, theme.list_hover, theme.border);
+            let (muted, fg, active_bg, hover) = (theme.muted_foreground, theme.foreground, theme.secondary_active, theme.list_hover);
             let close = div()
                 .id(("tab-close", ix))
                 .flex_none()
@@ -234,17 +235,15 @@ impl KitApp {
                     .id(("tab", ix))
                     .group("tab")
                     .flex_none()
-                    .h_full()
-                    .pl_3()
-                    .pr_1p5()
+                    .h(px(30.))
+                    .pl_2p5()
+                    .pr_1()
                     .gap_1p5()
-                    .border_r_1()
-                    .border_color(border)
-                    .relative()
-                    .when(active, |d| {
-                        d.text_color(fg).child(div().absolute().bottom_0().left_0().right_0().h(px(2.)).bg(accent))
-                    })
+                    .rounded(px(7.))
+                    .when(active, |d| d.bg(active_bg).text_color(fg))
                     .when(!active, |d| d.text_color(muted).hover(|s| s.bg(hover)))
+                    // Clicking a tab is not a window drag.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .text_sm()
                     .cursor_pointer()
                     .tooltip({
@@ -259,8 +258,7 @@ impl KitApp {
                     .child(close),
             );
         }
-        let theme = cx.theme();
-        Some(div().h(TAB_BAR_H).flex_none().border_b_1().border_color(theme.border).bg(theme.sidebar).child(bar))
+        Some(bar)
     }
 }
 

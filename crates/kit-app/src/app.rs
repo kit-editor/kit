@@ -742,24 +742,66 @@ impl KitApp {
     }
 
     /// Main toolbar: breadcrumb (project / repo / module / file) and panel toggles.
+    /// Main toolbar: the open tabs and the results toggle.
     fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let nav = (!self.sidebar_open).then(|| self.render_nav_buttons(false, window, cx));
-        let crumbs = self.breadcrumb(cx);
+        let tabs = self.render_tabs(cx);
         let results_open = self.results_open;
         let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let mut bar = h_flex().size_full().gap_1().pr_2().pl_2().text_sm();
+        self.drag_region("main-bar")
+            .h(TOOLBAR_H)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .pl_2()
+            .pr_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .children(nav)
+            // The tab strip takes the free width itself (a second flex_1 would halve it).
+            .when(tabs.is_none(), |d| d.child(div().flex_1()))
+            .children(tabs)
+            .child(
+                Button::new("toggle-results")
+                    .ghost()
+                    .small()
+                    .icon(IconName::PanelBottom)
+                    .selected(results_open)
+                    .tooltip_with_action("Resultaten", &ToggleResults, None)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.results_open = !this.results_open;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// Below the code, as in IntelliJ: project / repo / module / file, each one revealing
+    /// itself in the tree.
+    fn render_breadcrumbs(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.active_tab()?;
+        let crumbs = self.breadcrumb(cx);
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let mut bar = h_flex()
+            .h(px(28.))
+            .flex_none()
+            .px_2()
+            .gap_0p5()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_xs()
+            .overflow_hidden();
         let n = crumbs.len();
-        let hover = theme.list_hover;
         for (i, (icon, label, target)) in crumbs.into_iter().enumerate() {
             if i > 0 {
-                bar = bar.child(div().text_color(muted).child("/"));
+                bar = bar.child(div().text_color(muted).child("›"));
             }
             let last = i + 1 == n;
             bar = bar.child(
                 h_flex()
                     .id(("crumb", i))
-                    .gap_1p5()
+                    .gap_1()
                     .flex_none()
                     .px_1()
                     .py_0p5()
@@ -767,35 +809,12 @@ impl KitApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(hover))
                     .when(!last, |d| d.text_color(muted))
-                    .when(last, |d| d.font_weight(FontWeight::MEDIUM))
-                    // A click here is not a window drag.
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |this, _, _, cx| this.reveal_in_tree(target.clone(), cx)))
                     .child(icon)
                     .child(label),
             );
         }
-        let bar = bar.child(div().flex_1()).child(
-            Button::new("toggle-results")
-                .ghost()
-                .small()
-                .icon(IconName::PanelBottom)
-                .selected(results_open)
-                .tooltip_with_action("Resultaten", &ToggleResults, None)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.results_open = !this.results_open;
-                    cx.notify();
-                })),
-        );
-        self.drag_region("main-bar")
-            .h(TOOLBAR_H)
-            .flex_none()
-            .flex()
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .children(nav)
-            .child(bar)
+        Some(bar)
     }
 
     /// (icon, label, tree item to reveal); the project crumb has no tree item.
@@ -957,7 +976,7 @@ impl Render for KitApp {
         let toolbar = self.render_toolbar(window, cx);
         let sidebar = self.sidebar_open.then(|| self.render_sidebar(window, cx));
         let results = self.render_results(cx);
-        let tab_bar = self.render_tab_bar(cx);
+        let crumbs = self.render_breadcrumbs(cx);
         let toast = self.render_toast(cx);
         let body = match self.active_tab() {
             Some(tab) => {
@@ -977,8 +996,8 @@ impl Render for KitApp {
         let code = v_flex()
             .size_full()
             .child(toolbar)
-            .children(tab_bar)
             .child(div().relative().flex_1().min_h_0().child(body).children(toast))
+            .children(crumbs)
             .children(results);
 
         let main = match (settings, sidebar) {
