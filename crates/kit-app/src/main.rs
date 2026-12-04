@@ -4,6 +4,7 @@ mod app;
 mod backdrop;
 mod definitions;
 mod icons;
+mod git;
 mod launch;
 mod palette;
 mod project;
@@ -17,7 +18,7 @@ mod workspace_order;
 use gpui_kit::*;
 
 // Lucide icons beyond GPUI Kit's default 101, embedded on top of its `Assets`.
-gpui_kit::assets::icon_assets!(ExtraIcons, [SlidersHorizontal, GripVertical, Code, GitPullRequest, GitCommitHorizontal, SunMoon, Keyboard, Settings, FolderGit2, FolderPlus, Folder, Minus, Plus, Search, ArrowLeft, X, MessageSquareText, MessageSquarePlus, Pencil, Trash]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [SlidersHorizontal, GripVertical, Code, GitPullRequest, GitCommitHorizontal, SunMoon, Keyboard, Settings, FolderGit2, FolderPlus, Folder, Minus, Plus, Search, ArrowLeft, X, MessageSquareText, MessageSquarePlus, Pencil, Trash, GitBranch, RefreshCw, Columns2, Rows2, ChevronsUpDown]);
 
 struct AppAssets;
 

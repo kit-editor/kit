@@ -35,6 +35,8 @@ pub struct Settings {
     pub workspaces: Vec<Workspace>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden_tree_folders: Vec<ProjectFolderRules>,
+    /// Diffs side by side rather than unified.
+    pub diff_split: bool,
 }
 
 /// A plain folder or set of workspace members shares its rules across sessions.
@@ -188,6 +190,7 @@ impl Default for Settings {
             project_folders: Vec::new(),
             workspaces: Vec::new(),
             hidden_tree_folders: Vec::new(),
+            diff_split: false,
         }
     }
 }

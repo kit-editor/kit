@@ -15,6 +15,7 @@ use gpui_kit::prelude::FluentBuilder;
 use kit_index::{Conf, DeclId, FileId, Index, Target, UsageKind};
 mod annotations;
 mod appearance;
+mod git_view;
 mod projects;
 mod workspace_drag;
 mod sidebar_sections;
@@ -94,6 +95,7 @@ pub struct KitApp {
     sidebar_open: bool,
     sidebar_split: Entity<ResizableState>,
     version_control: bool,
+    git: git_view::GitView,
     shortcut_recorder: Option<Subscription>,
     shortcut_notice: Option<&'static str>,
     /// Left mouse went down on an empty toolbar spot: the next drag moves the window.
@@ -207,7 +209,8 @@ impl KitApp {
             note_seq: 0,
             sidebar_open: true,
             sidebar_split: cx.new(|_| ResizableState::default()),
-            version_control: false,
+            version_control: std::env::var("KIT_PAGE").as_deref() == Ok("git"),
+            git: git_view::GitView::default(),
             shortcut_recorder: None,
             shortcut_notice: None,
             drag_pending: Rc::default(),
@@ -233,6 +236,16 @@ impl KitApp {
             _usages_task: Task::ready(()),
         };
         this.appearance.sync(&this.settings, window, cx);
+        let mut this = this;
+        if this.version_control {
+            this.git_refresh(cx);
+        }
+        // Back in the window (after an agent or a terminal touched the repo): re-read.
+        this.git._activation = Some(cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if window.is_window_active() && this.version_control && !this.settings_open {
+                this.git_refresh(cx);
+            }
+        }));
         this
     }
 
@@ -316,6 +329,8 @@ impl KitApp {
             eprintln!("open_location {loc:?}");
         }
         let Some(ix) = self.ensure_tab(loc.file, window, cx) else { return };
+        // Jumping to code (palette, back / forward) leaves the version-control view.
+        self.version_control = false;
         self.activate_tab(ix, window, cx);
         self.tabs[ix].editor.update(cx, |st, cx| {
             let text = st.text().clone();
@@ -908,7 +923,8 @@ impl KitApp {
     /// Main toolbar: the open tabs and the results toggle.
     fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let nav = (!self.sidebar_open).then(|| self.render_nav_buttons(false, window, cx));
-        let tabs = self.render_tabs(cx);
+        let tabs = if self.version_control { self.render_diff_tabs(cx) } else { self.render_tabs(cx).map(|t| t.into_any_element()) };
+        let diff_mode = self.version_control.then(|| self.render_diff_mode_toggle(cx));
         let results_open = self.results_open;
         let theme = cx.theme();
         self.drag_region("main-bar")
@@ -925,6 +941,7 @@ impl KitApp {
             // The tab strip takes the free width itself (a second flex_1 would halve it).
             .when(tabs.is_none(), |d| d.child(div().flex_1()))
             .children(tabs)
+            .children(diff_mode)
             .child(
                 Button::new("toggle-results")
                     .ghost()
@@ -1142,11 +1159,12 @@ impl Render for KitApp {
         let toolbar = self.render_toolbar(window, cx);
 
         let results = self.render_results(cx);
-        let crumbs = self.render_breadcrumbs(cx);
+        let crumbs = if self.version_control { None } else { self.render_breadcrumbs(cx) };
         let toast = self.render_toast(cx);
         let review = self.render_review(cx);
         let note = self.render_note_popover(cx);
         let body = match self.active_tab() {
+            _ if self.version_control => self.render_diff_body(cx),
             Some(tab) => {
                 let theme = cx.theme();
                 Editor::new(&tab.editor)

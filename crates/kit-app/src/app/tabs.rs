@@ -173,19 +173,25 @@ impl KitApp {
         if self.settings_open {
             self.settings_open = false;
             cx.notify();
+        } else if self.version_control {
+            self.close_active_diff(window, cx);
         } else if let Some(a) = self.active {
             self.close_tab_at(a, window, cx);
         }
     }
 
     pub(super) fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(a) = self.active {
+        if self.version_control {
+            self.cycle_diff(1, window, cx);
+        } else if let Some(a) = self.active {
             self.switch_to_tab((a + 1) % self.tabs.len(), window, cx);
         }
     }
 
     pub(super) fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(a) = self.active {
+        if self.version_control {
+            self.cycle_diff(-1, window, cx);
+        } else if let Some(a) = self.active {
             self.switch_to_tab((a + self.tabs.len() - 1) % self.tabs.len(), window, cx);
         }
     }

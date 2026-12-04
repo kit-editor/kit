@@ -99,6 +99,7 @@ impl KitApp {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.version_control = true;
                         this.show_settings(false, window, cx);
+                        this.git_refresh(cx);
                     })),
             )
             .child(div().flex_1())
@@ -110,25 +111,6 @@ impl KitApp {
                     .tooltip_with_action("Instellingen", &OpenSettings, None)
                     .on_click(cx.listener(|this, _, window, cx| this.show_settings(true, window, cx))),
             )
-    }
-
-    pub(super) fn render_version_control(&self, cx: &App) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let section = |name| div().mt_5().mb_1().font_weight(FontWeight::SEMIBOLD).child(name);
-        let file = |name, status, color| h_flex().gap_2().py_1()
-            .child(Icon::new(Lucide::Code).small().text_color(theme.muted_foreground))
-            .child(div().flex_1().truncate().child(name))
-            .child(div().text_xs().text_color(color).child(status));
-        v_flex().px_3().text_sm()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Versiebeheer"))
-            .child(div().text_xs().text_color(theme.muted_foreground).child("Voorbeeld met fictieve Git-gegevens"))
-            .child(section("Wijzigingen"))
-            .child(file("Settings.kt", "M", theme.warning))
-            .child(file("SettingsTest.kt", "A", theme.success))
-            .child(section("Geschiedenis"))
-            .child(h_flex().gap_2()
-                .child(Icon::new(Lucide::GitCommitHorizontal).small().text_color(theme.primary))
-                .child(div().truncate().child("Voeg instellingen toe")))
     }
 
     pub(super) fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
