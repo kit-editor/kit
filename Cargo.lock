@@ -3788,6 +3788,8 @@ dependencies = [
  "kit-index",
  "lsp-types",
  "mimalloc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

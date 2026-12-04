@@ -8,10 +8,9 @@ BASE="https://raw.githubusercontent.com/JetBrains/intellij-community/$SHA"
 OUT=crates/kit-app/assets/icons
 mkdir -p "$OUT"
 
-get() { # get <repo dir> <name>: prefer the _dark variant, fall back to the light one
-  if ! curl -fsSL "$BASE/$1/$2_dark.svg" -o "$OUT/$2.svg"; then
-    curl -fsSL "$BASE/$1/$2.svg" -o "$OUT/$2.svg"
-  fi
+get() { # get <repo dir> <name>: light <name>.svg and dark <name>_dark.svg (light reused if none)
+  curl -fsSL "$BASE/$1/$2.svg" -o "$OUT/$2.svg"
+  curl -fsSL "$BASE/$1/$2_dark.svg" -o "$OUT/$2_dark.svg" 2>/dev/null || cp "$OUT/$2.svg" "$OUT/$2_dark.svg"
 }
 
 FT=platform/icons/src/expui/fileTypes

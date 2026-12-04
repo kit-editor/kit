@@ -13,7 +13,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme, Disableable as _, IconName, InteractiveElementExt as _, Selectable as _, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use kit_index::{Conf, DeclId, FileId, Index, Target, UsageKind};
+mod settings_view;
+
 use crate::icons;
+use crate::settings::{ColorMode, Settings};
+use settings_view::{RAIL_W, SettingsPage};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -70,6 +74,10 @@ pub struct KitApp {
     sidebar_open: bool,
     /// Left mouse went down on an empty toolbar spot: the next drag moves the window.
     drag_pending: Rc<Cell<bool>>,
+    settings: Settings,
+    settings_open: bool,
+    settings_page: SettingsPage,
+    _appearance: Subscription,
     status: SharedString,
     _index_task: Task<()>,
     _usages_task: Task<()>,
@@ -90,6 +98,14 @@ const WELCOME: &str = "\
 
 impl KitApp {
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = Settings::load();
+        settings.apply(window, cx);
+        // "System" follows macOS light/dark switches live.
+        let appearance = cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
+            if this.settings.color_mode == ColorMode::System {
+                this.settings.apply(window, cx);
+            }
+        });
         let shared = Rc::new(RefCell::new(Shared::default()));
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
@@ -157,6 +173,11 @@ impl KitApp {
             results_open: false,
             sidebar_open: true,
             drag_pending: Rc::default(),
+            settings,
+            // Development aid: KIT_PAGE=settings|shortcuts starts on that settings page.
+            settings_open: std::env::var("KIT_PAGE").is_ok_and(|p| p == "settings" || p == "shortcuts"),
+            settings_page: if std::env::var("KIT_PAGE").is_ok_and(|p| p == "shortcuts") { SettingsPage::Shortcuts } else { SettingsPage::default() },
+            _appearance: appearance,
             status: "indexeren…".into(),
             _index_task: index_task,
             _usages_task: Task::ready(()),
@@ -215,6 +236,7 @@ impl KitApp {
     }
 
     fn open_location(&mut self, loc: Loc, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
         if std::env::var_os("KIT_DEBUG").is_some() {
             eprintln!("open_location {loc:?}");
         }
@@ -436,7 +458,11 @@ impl KitApp {
     }
 
     fn close_panel(&mut self, _: &ClosePanel, _: &mut Window, cx: &mut Context<Self>) {
-        self.results_open = false;
+        if self.settings_open {
+            self.settings_open = false;
+        } else {
+            self.results_open = false;
+        }
         cx.notify();
     }
 
@@ -689,7 +715,7 @@ impl KitApp {
 
     /// Sidebar toggle + back / forward, right of the traffic lights.
     fn render_nav_buttons(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let lights = if window.is_fullscreen() { px(10.) } else { TRAFFIC_LIGHTS_W };
+        let lights = if window.is_fullscreen() { px(6.) } else { TRAFFIC_LIGHTS_W - RAIL_W };
         h_flex()
             .flex_none()
             .pl(lights)
@@ -891,6 +917,8 @@ const TRAFFIC_LIGHTS_W: Pixels = px(90.);
 
 impl Render for KitApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rail = self.render_rail(cx);
+        let settings = self.settings_open.then(|| self.render_settings(cx));
         let toolbar = self.render_toolbar(window, cx);
         let sidebar = self.sidebar_open.then(|| self.render_sidebar(window, cx));
         let results = self.render_results(cx);
@@ -912,12 +940,15 @@ impl Render for KitApp {
             )
             .children(results);
 
-        let main = match sidebar {
+        let main = match (settings, sidebar) {
+            (Some(settings), _) => settings.into_any_element(),
+            (None, sidebar) => match sidebar {
             Some(sidebar) => h_resizable("kit-main")
                 .child(resizable_panel().size(px(300.)).size_range(px(180.)..px(600.)).child(sidebar))
                 .child(code.into_any_element())
                 .into_any_element(),
             None => code.into_any_element(),
+            },
         };
 
         v_flex()
@@ -939,7 +970,8 @@ impl Render for KitApp {
             .on_action(cx.listener(Self::close_panel))
             .on_action(cx.listener(Self::toggle_results))
             .on_action(cx.listener(Self::toggle_sidebar))
-            .child(div().flex_1().min_h_0().child(main))
-            .child(status)
+            .on_action(cx.listener(Self::open_settings))
+            .child(h_flex().flex_1().min_h_0().child(rail).child(div().flex_1().min_w_0().h_full().child(main)))
+            .when(!self.settings_open, |d| d.child(status))
     }
 }

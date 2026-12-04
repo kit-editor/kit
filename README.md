@@ -53,9 +53,12 @@ Zonder map (bv. vanuit Finder of het Dock) vraagt Kit welke map het moet openen.
 | ⌘[ / ⌘] (of ⌥⌘← / ⌥⌘→) | terug / vooruit |
 | ⌘1 | zijbalk aan/uit |
 | ⌘3 | resultatenpaneel aan/uit |
-| esc | resultatenpaneel sluiten |
+| ⌘, (of het profiel-icoon linksonder) | instellingen |
+| esc | instellingen of resultatenpaneel sluiten |
 
-`KIT_DEBUG=1` logt navigatie naar stderr; `KIT_OPEN=pad:regel` opent na het indexeren meteen een bestand.
+Instellingen (kleurmodus systeem/licht/donker, lettergrootte code) staan in `~/Library/Application Support/Kit/settings.json`.
+
+`KIT_DEBUG=1` logt navigatie naar stderr; `KIT_OPEN=pad:regel` opent na het indexeren meteen een bestand; `KIT_SETTINGS=bestand` gebruikt een ander settings-bestand; `KIT_PAGE=settings|shortcuts` start op die instellingenpagina.
 
 Iconen: JetBrains IntelliJ "New UI"-iconen (Apache-2.0), vastgepind op één intellij-community-commit via `scripts/fetch_icons.sh`.
 

@@ -10,11 +10,16 @@ use std::sync::Arc;
 
 macro_rules! icons {
     ($($name:literal),* $(,)?) => {
-        &[$(($name, include_bytes!(concat!("../assets/icons/", $name, ".svg")) as &[u8])),*]
+        &[$((
+            $name,
+            include_bytes!(concat!("../assets/icons/", $name, ".svg")) as &[u8],
+            include_bytes!(concat!("../assets/icons/", $name, "_dark.svg")) as &[u8],
+        )),*]
     };
 }
 
-static ICONS: &[(&str, &[u8])] = icons![
+/// (name, light svg, dark svg)
+static ICONS: &[(&str, &[u8], &[u8])] = icons![
     "abstractClassKotlin", "annotation", "annotationKotlin", "archive", "class", "classAbstract", "classKotlin",
     "config", "css", "docker", "editorConfig", "enum", "enumKotlin", "field", "fieldValueKotlin", "folder",
     "function", "functionKotlin", "gitignore", "gradle", "graphql", "groovy", "html", "image", "interface",
@@ -25,15 +30,18 @@ static ICONS: &[(&str, &[u8])] = icons![
 ];
 
 thread_local! {
-    static CACHE: RefCell<HashMap<&'static str, Option<Arc<RenderImage>>>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<HashMap<(&'static str, bool), Option<Arc<RenderImage>>>> = RefCell::new(HashMap::new());
 }
 
 fn image(name: &'static str, cx: &App) -> Option<Arc<RenderImage>> {
+    use gpui_kit::component::ActiveTheme;
+    let dark = cx.theme().is_dark();
     CACHE.with(|c| {
         c.borrow_mut()
-            .entry(name)
+            .entry((name, dark))
             .or_insert_with(|| {
-                let bytes = ICONS.iter().find(|(n, _)| *n == name).or_else(|| ICONS.iter().find(|(n, _)| *n == "unknown"))?.1;
+                let entry = ICONS.iter().find(|e| e.0 == name).or_else(|| ICONS.iter().find(|e| e.0 == "unknown"))?;
+                let bytes = if dark { entry.2 } else { entry.1 };
                 cx.svg_renderer().render_single_frame(bytes, 2.0).ok()
             })
             .clone()

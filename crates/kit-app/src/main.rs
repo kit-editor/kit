@@ -4,9 +4,32 @@ mod app;
 mod definitions;
 mod icons;
 mod palette;
+mod settings;
 mod tree;
 
 use gpui_kit::*;
+
+// Lucide icons beyond GPUI Kit's default 101, embedded on top of its `Assets`.
+gpui_kit::assets::icon_assets!(ExtraIcons, [FolderTree, Clock, SunMoon, Keyboard, CircleUser, Minus, Plus, Search, ArrowLeft]);
+
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -26,6 +49,7 @@ actions!(
         ClosePanel,
         ToggleSidebar,
         ToggleResults,
+        OpenSettings,
     ]
 );
 
@@ -70,6 +94,7 @@ fn bind_keys(cx: &mut App) {
     for ctx in [None, Some("Input")] {
         bindings.push(KeyBinding::new("cmd-1", ToggleSidebar, ctx));
         bindings.push(KeyBinding::new("cmd-3", ToggleResults, ctx));
+        bindings.push(KeyBinding::new("cmd-,", OpenSettings, ctx));
     }
     cx.bind_keys(bindings);
 }
@@ -84,11 +109,10 @@ fn main() {
         .map(|r| r.canonicalize().unwrap_or(r));
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             bind_keys(cx);
-            gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
             cx.activate(true);
             match root.clone() {
                 Some(root) => open_main_window(root, cx),
