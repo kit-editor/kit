@@ -145,3 +145,31 @@ horizon_scan = '''<g filter="url(#bigglow)" opacity="0.9"><rect x="250" y="744" 
 open(os.path.join(OUT, "kit-c8-horizon-scanner.svg"), "w").write(
     svg(grid() + k_group(512, 440, 1.02, COLORS) + horizon_scan, "Kit — horizon als scanner"))
 print("c8-horizon-scanner")
+
+# Round 3: bigger, truly centred K that overlaps the grid (c3 / c8 refinements).
+def horizon_scan(y):
+    return f'''<g filter="url(#bigglow)" opacity="0.9"><rect x="250" y="{y - 16}" width="524" height="32" rx="16" fill="url(#beam)"/></g>
+<rect x="140" y="{y - 4}" width="744" height="8" rx="4" fill="url(#beam)"/>
+<rect x="452" y="{y - 5}" width="120" height="10" rx="5" fill="#FFD2B0"/>'''
+
+for tag, scale in (("groot", 1.2), ("xl", 1.32)):
+    variants3 = {
+        f"c3-{tag}": svg(grid(horizon=700) + k_group(512, 512, scale, COLORS, glow=0.5) + beam(512), f"Kit — lichtbundel {tag}"),
+        f"c8-{tag}": svg(grid(horizon=700) + horizon_scan(700) + k_group(512, 512, scale, COLORS), f"Kit — horizon-scanner {tag}"),
+    }
+    for name, s in variants3.items():
+        open(os.path.join(OUT, f"kit-{name}.svg"), "w").write(s)
+        print(name)
+
+# Round 3b: keep the horizon scanner visible with a big K.
+for tag, scale in (("groot", 1.2), ("xl", 1.32)):
+    extra = {
+        # Scanner drawn over the K's lower rows.
+        f"c8-{tag}-voor": svg(grid(horizon=700) + k_group(512, 512, scale, COLORS) + horizon_scan(700), f"Kit — horizon-scanner voor de K {tag}"),
+        # Horizon just below the K; the K's base still overlaps the top of the grid.
+        f"c8-{tag}-onder": svg(grid(horizon=790 if tag == "groot" else 815) + horizon_scan(790 if tag == "groot" else 815)
+                               + k_group(512, 490, scale, COLORS), f"Kit — horizon-scanner onder de K {tag}"),
+    }
+    for name, s in extra.items():
+        open(os.path.join(OUT, f"kit-{name}.svg"), "w").write(s)
+        print(name)

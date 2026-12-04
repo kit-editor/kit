@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<title>Kit — horizon-scanner onder de K groot</title>
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#07051A"/><stop offset="0.62" stop-color="#1B0B3D"/><stop offset="1" stop-color="#3A0F4F"/>
+  </linearGradient>
+  <radialGradient id="vignette" cx="0.5" cy="0.45" r="0.7">
+    <stop offset="0" stop-color="#2A0F55" stop-opacity="0.55"/><stop offset="1" stop-color="#07051A" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#F8862E"/><stop offset="0.55" stop-color="#E04286"/><stop offset="1" stop-color="#C711E1"/>
+  </linearGradient>
+  <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#FF2A1A" stop-opacity="0"/><stop offset="0.5" stop-color="#FF3A1A"/><stop offset="1" stop-color="#FF2A1A" stop-opacity="0"/>
+  </linearGradient>
+  <clipPath id="tile"><rect width="1024" height="1024" rx="228"/></clipPath>
+  <clipPath id="sunclip"><circle cx="512" cy="470" r="300"/></clipPath>
+  <filter id="kglow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="16"/></filter>
+  <filter id="glow" x="-50%" y="-200%" width="200%" height="500%"><feGaussianBlur stdDeviation="14"/></filter>
+  <filter id="bigglow" x="-50%" y="-300%" width="200%" height="700%"><feGaussianBlur stdDeviation="26"/></filter>
+</defs>
+<g clip-path="url(#tile)">
+<rect width="1024" height="1024" fill="url(#bg)"/>
+<g stroke="#C711E1" stroke-width="3" fill="none" opacity="1.0"><line x1="0" y1="790" x2="1024" y2="790" opacity="0.55"/><line x1="0" y1="830" x2="1024" y2="830" opacity="0.45"/><line x1="0" y1="886" x2="1024" y2="886" opacity="0.38"/><line x1="0" y1="964" x2="1024" y2="964" opacity="0.3"/><g opacity="0.35"><line x1="512" y1="790" x2="512" y2="1024"/><line x1="512" y1="790" x2="300" y2="1024"/><line x1="512" y1="790" x2="724" y2="1024"/><line x1="512" y1="790" x2="60" y2="1024"/><line x1="512" y1="790" x2="964" y2="1024"/><line x1="512" y1="790" x2="-220" y2="1024"/><line x1="512" y1="790" x2="1244" y2="1024"/></g></g><g filter="url(#bigglow)" opacity="0.9"><rect x="250" y="774" width="524" height="32" rx="16" fill="url(#beam)"/></g>
+<rect x="140" y="786" width="744" height="8" rx="4" fill="url(#beam)"/>
+<rect x="452" y="785" width="120" height="10" rx="5" fill="#FFD2B0"/><g transform="translate(512 490) scale(1.2) translate(-583.1763269807085 -409.0)">
+  <g transform="translate(512 410) skewX(-10) translate(-512 -410)">
+    <g filter="url(#kglow)" opacity="0.6"><rect x="292" y="176" width="110" height="42" rx="21" fill="#7F52FF"/>
+<rect x="714" y="176" width="160" height="42" rx="21" fill="#7F52FF"/>
+<rect x="292" y="229" width="110" height="42" rx="21" fill="#8F4BF6"/>
+<rect x="642" y="229" width="160" height="42" rx="21" fill="#8F4BF6"/>
+<rect x="292" y="282" width="110" height="42" rx="21" fill="#A040EE"/>
+<rect x="569" y="282" width="160" height="42" rx="21" fill="#A040EE"/>
+<rect x="292" y="335" width="110" height="42" rx="21" fill="#B435E6"/>
+<rect x="496" y="335" width="160" height="42" rx="21" fill="#B435E6"/>
+<rect x="292" y="388" width="110" height="42" rx="21" fill="#C711E1"/>
+<rect x="424" y="388" width="160" height="42" rx="21" fill="#C711E1"/>
+<rect x="292" y="441" width="110" height="42" rx="21" fill="#D42AB4"/>
+<rect x="496" y="441" width="160" height="42" rx="21" fill="#D42AB4"/>
+<rect x="292" y="494" width="110" height="42" rx="21" fill="#E04286"/>
+<rect x="569" y="494" width="160" height="42" rx="21" fill="#E04286"/>
+<rect x="292" y="547" width="110" height="42" rx="21" fill="#EC6458"/>
+<rect x="642" y="547" width="160" height="42" rx="21" fill="#EC6458"/>
+<rect x="292" y="600" width="110" height="42" rx="21" fill="#F8862E"/>
+<rect x="714" y="600" width="160" height="42" rx="21" fill="#F8862E"/></g>
+    <rect x="292" y="176" width="110" height="42" rx="21" fill="#7F52FF"/>
+<rect x="714" y="176" width="160" height="42" rx="21" fill="#7F52FF"/>
+<rect x="292" y="229" width="110" height="42" rx="21" fill="#8F4BF6"/>
+<rect x="642" y="229" width="160" height="42" rx="21" fill="#8F4BF6"/>
+<rect x="292" y="282" width="110" height="42" rx="21" fill="#A040EE"/>
+<rect x="569" y="282" width="160" height="42" rx="21" fill="#A040EE"/>
+<rect x="292" y="335" width="110" height="42" rx="21" fill="#B435E6"/>
+<rect x="496" y="335" width="160" height="42" rx="21" fill="#B435E6"/>
+<rect x="292" y="388" width="110" height="42" rx="21" fill="#C711E1"/>
+<rect x="424" y="388" width="160" height="42" rx="21" fill="#C711E1"/>
+<rect x="292" y="441" width="110" height="42" rx="21" fill="#D42AB4"/>
+<rect x="496" y="441" width="160" height="42" rx="21" fill="#D42AB4"/>
+<rect x="292" y="494" width="110" height="42" rx="21" fill="#E04286"/>
+<rect x="569" y="494" width="160" height="42" rx="21" fill="#E04286"/>
+<rect x="292" y="547" width="110" height="42" rx="21" fill="#EC6458"/>
+<rect x="642" y="547" width="160" height="42" rx="21" fill="#EC6458"/>
+<rect x="292" y="600" width="110" height="42" rx="21" fill="#F8862E"/>
+<rect x="714" y="600" width="160" height="42" rx="21" fill="#F8862E"/>
+  </g>
+</g>
+</g>
+</svg>
