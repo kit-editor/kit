@@ -8,7 +8,7 @@ mod extract;
 mod resolve;
 mod search;
 
-pub use resolve::{Conf, Target, Usage, UsageKind};
+pub use resolve::{Conf, FileCtx, Resolution, Target, Usage, UsageKind};
 
 use rayon::prelude::*;
 use std::collections::HashMap;

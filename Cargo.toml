@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # kotlin-grammar-check needs exactly one grammar feature; build it explicitly.
-default-members = ["crates/kit-index", "crates/kit-probe"]
+default-members = ["crates/kit-index", "crates/kit-probe", "crates/kit-app"]
 
 [workspace.package]
 edition = "2024"
@@ -10,7 +10,7 @@ license = "MIT"
 version = "0.1.0"
 
 [workspace.dependencies]
-tree-sitter = "0.27"
+tree-sitter = "0.26"
 tree-sitter-kotlin-ng = "1.1"
 tree-sitter-kotlin-sg = "0.4"
 tree-sitter-java = "0.23"
@@ -20,6 +20,8 @@ rayon = "1.12"
 nucleo-matcher = "0.3"
 anyhow = "1"
 mimalloc = "0.1"
+gpui-kit = { version = "=0.12.0", features = ["tree-sitter-kotlin", "tree-sitter-java", "tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-javascript", "tree-sitter-html", "tree-sitter-css", "tree-sitter-yaml", "tree-sitter-markdown", "tree-sitter-sql", "tree-sitter-toml"] }
+lsp-types = { version = "0.97", features = ["proposed"] }
 
 [profile.release]
 debug = 1

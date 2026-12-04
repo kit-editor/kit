@@ -1,0 +1,17 @@
+[package]
+name = "kit-app"
+description = "Kit: fast native code browser for Kotlin, Java, TypeScript and Vue"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "kit"
+path = "src/main.rs"
+
+[dependencies]
+kit-index = { path = "../kit-index" }
+gpui-kit.workspace = true
+lsp-types.workspace = true
+anyhow.workspace = true
+mimalloc.workspace = true

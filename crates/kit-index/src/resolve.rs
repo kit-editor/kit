@@ -856,3 +856,65 @@ fn find_word(line: &str, w: &str) -> Option<usize> {
     }
     None
 }
+
+/// What sits under the cursor and where it leads.
+#[derive(Debug, Clone)]
+pub struct Resolution {
+    pub name: String,
+    /// 0-based line and byte columns of the identifier under the cursor.
+    pub line: u32,
+    pub col_start: u32,
+    pub col_end: u32,
+    pub targets: Vec<Target>,
+    pub conf: Conf,
+    /// The identifier is the name of this declaration itself.
+    pub declaration: Option<DeclId>,
+}
+
+impl Index {
+    /// Parse already-loaded source for `file` (no disk read).
+    pub fn ctx_from_source(&self, file: FileId, src: String) -> Option<FileCtx> {
+        let lang = self.files.get(file as usize)?.lang;
+        let tree = parse(lang, &src)?;
+        Some(FileCtx { id: file, lang, src, tree })
+    }
+
+    /// Resolve the identifier at a 0-based line / byte column.
+    pub fn resolve_at(&self, fc: &FileCtx, line: u32, col: u32) -> Option<Resolution> {
+        let p = Point { row: line as usize, column: col as usize };
+        let root = fc.tree.root_node();
+        let mut node = root.descendant_for_point_range(p, p)?;
+        if !is_ident(node.kind()) && col > 0 {
+            let p2 = Point { row: line as usize, column: col as usize - 1 };
+            node = root.descendant_for_point_range(p2, p2)?;
+        }
+        if !is_ident(node.kind()) {
+            return None;
+        }
+        let start = node.start_position();
+        let declaration = self
+            .decls_of(fc.id)
+            .find(|&d| self.decl(d).line == start.row as u32 && self.decl(d).col == start.column as u32);
+        let (targets, conf) = self.resolve_node(fc, node, 0);
+        Some(Resolution {
+            name: text(node, &fc.src).to_string(),
+            line: start.row as u32,
+            col_start: start.column as u32,
+            col_end: node.end_position().column as u32,
+            targets,
+            conf,
+            declaration,
+        })
+    }
+
+    /// Location of a target (file, 0-based line, byte column).
+    pub fn target_location(&self, file: FileId, t: &Target) -> (FileId, u32, u32) {
+        match t {
+            Target::Decl(d) => {
+                let d = self.decl(*d);
+                (d.file, d.line, d.col)
+            }
+            Target::Local { line, col } => (file, *line, *col),
+        }
+    }
+}

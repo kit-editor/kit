@@ -32,6 +32,26 @@ AI-agents (Claude Code, Codex, T3 Code) schrijven steeds meer van onze code. Wat
 
 Rust · GPUI + GPUI Kit · tree-sitter + eigen resolver · optionele SCIP-index (CI) · tsgo voor TS · nucleo / ripgrep-libs · git CLI/gix · lokale MCP-server voor agents.
 
+## Kit starten
+
+```sh
+cargo build --release -p kit-app
+target/release/kit ~/projects/marcando-platform
+```
+
+| Toets | Actie |
+|---|---|
+| ⌘O / ⌘N | ga naar class |
+| ⌘⇧O / ⌘⇧N | ga naar bestand |
+| ⌥⌘O | ga naar symbool |
+| ⌘-klik / ⌘B | ga naar definitie (op een declaratie: usages) |
+| ⌥⌘B | implementaties / overrides |
+| ⌥F7 | find usages |
+| ⌘[ / ⌘] (of ⌥⌘← / ⌥⌘→) | terug / vooruit |
+| esc | resultatenpaneel sluiten |
+
+`KIT_DEBUG=1` logt navigatie naar stderr.
+
 ## Probe uitproberen
 
 ```sh
