@@ -216,9 +216,22 @@ pub fn walk(root: &Path) -> Vec<PathBuf> {
 
 impl Index {
     pub fn build(root: &Path) -> anyhow::Result<Index> {
+        Self::build_scoped(root, &[])
+    }
+
+    /// Index only the `members` folders under `root` (all of `root` when empty); paths stay
+    /// relative to `root`, so several repos share one index and resolve across each other.
+    pub fn build_scoped(root: &Path, members: &[PathBuf]) -> anyhow::Result<Index> {
         let root = root.canonicalize()?;
         let t0 = Instant::now();
-        let paths = walk(&root);
+        let paths = if members.is_empty() {
+            walk(&root)
+        } else {
+            let mut paths: Vec<PathBuf> = members.iter().filter_map(|m| m.canonicalize().ok()).filter(|m| m.starts_with(&root)).flat_map(|m| walk(&m)).collect();
+            paths.sort();
+            paths.dedup();
+            paths
+        };
         let walk_t = t0.elapsed();
 
         let t1 = Instant::now();
@@ -406,4 +419,31 @@ pub use search::{fuzzy, fuzzy_files, Scope};
 /// The Kotlin grammar kit-index is built with.
 pub fn kotlin_language() -> tree_sitter::Language {
     extract::language(Lang::Kotlin)
+}
+
+#[cfg(test)]
+mod scoped_tests {
+    use super::*;
+
+    #[test]
+    fn a_workspace_indexes_only_its_repos_and_resolves_across_them() {
+        let root = std::env::temp_dir().join(format!("kit-scoped-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&root);
+        for (file, src) in [
+            ("lib/src/Base.kt", "package shared\nopen class Base\n"),
+            ("app/src/Impl.kt", "package app\nimport shared.Base\nclass Impl : Base()\n"),
+            ("other/src/Stray.kt", "package other\nclass Stray : shared.Base()\n"),
+        ] {
+            let p = root.join(file);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, src).unwrap();
+        }
+        let idx = Index::build_scoped(&root, &[root.join("lib"), root.join("app")]).unwrap();
+        let paths: Vec<String> = idx.files.iter().map(|f| f.path.to_string_lossy().to_string()).collect();
+        assert_eq!(paths, ["app/src/Impl.kt", "lib/src/Base.kt"]);
+        let base = idx.lookup("Base")[0];
+        let subs: Vec<&str> = idx.implementations(base).iter().map(|(d, _)| &*idx.decl(*d).name).collect();
+        assert_eq!(subs, ["Impl"]);
+        _ = std::fs::remove_dir_all(&root);
+    }
 }

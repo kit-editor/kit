@@ -6,6 +6,7 @@ mod definitions;
 mod icons;
 mod launch;
 mod palette;
+mod project;
 mod settings;
 mod themes;
 mod tree;
@@ -13,7 +14,7 @@ mod tree;
 use gpui_kit::*;
 
 // Lucide icons beyond GPUI Kit's default 101, embedded on top of its `Assets`.
-gpui_kit::assets::icon_assets!(ExtraIcons, [FolderTree, Clock, SunMoon, Keyboard, CircleUser, Minus, Plus, Search, ArrowLeft, X]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [FolderTree, Clock, SunMoon, Keyboard, Settings, FolderGit2, FolderPlus, Folder, Minus, Plus, Search, ArrowLeft, X]);
 
 struct AppAssets;
 
@@ -113,7 +114,7 @@ fn bind_keys(cx: &mut App) {
 
 /// Open project windows, so a request for a file lands in the window that indexed it.
 #[derive(Default)]
-struct Projects(Vec<(std::path::PathBuf, WeakEntity<app::KitApp>, AnyWindowHandle)>);
+struct Projects(Vec<(project::Project, WeakEntity<app::KitApp>, AnyWindowHandle)>);
 
 impl Global for Projects {}
 
@@ -202,14 +203,14 @@ fn main() {
         });
 }
 
-/// Show `req` in the window of its project, opening one if needed.
+/// Show `req` in the window of its project, opening one if needed: an open window holding
+/// it (the most specific), else a configured workspace holding it, else its folder.
 fn open_request(req: launch::Request, cx: &mut App) {
     cx.activate(true);
     let open: Vec<_> = cx.global::<Projects>().0.iter().filter(|(_, app, _)| app.upgrade().is_some()).cloned().collect();
-    let mut known: Vec<_> = open.iter().map(|(root, _, _)| root.clone()).collect();
-    known.extend(launch::recent_roots());
-    let Some(root) = launch::resolve_root(&req, &known) else { return };
-    if let Some((_, app, window)) = open.into_iter().find(|(r, _, _)| *r == root)
+    let target = req.root.clone().or_else(|| req.target.clone());
+    let holding = |p: &project::Project| target.as_deref().and_then(|t| p.affinity(t));
+    if let Some((_, app, window)) = open.iter().filter(|(p, _, _)| holding(p).is_some()).max_by_key(|(p, _, _)| holding(p))
         && let Some(app) = app.upgrade()
     {
         _ = window.update(cx, |_, window, cx| {
@@ -218,12 +219,33 @@ fn open_request(req: launch::Request, cx: &mut App) {
         });
         return;
     }
-    open_main_window(root, req, cx);
+    let workspace = settings::Settings::load().workspaces.iter().filter_map(|w| w.project()).filter(|p| holding(p).is_some()).max_by_key(|p| holding(p));
+    let project = match workspace {
+        Some(p) => p,
+        None => {
+            let mut known: Vec<_> = open.iter().filter(|(p, _, _)| p.members.is_empty()).map(|(p, _, _)| p.root.clone()).collect();
+            known.extend(launch::recent_roots());
+            let Some(root) = launch::resolve_root(&req, &known) else { return };
+            project::Project::folder(root)
+        }
+    };
+    open_main_window(project, req, cx);
 }
 
-fn open_main_window(root: std::path::PathBuf, req: launch::Request, cx: &mut App) {
-    launch::remember_root(&root);
-    let title = format!("Kit — {}", root.file_name().and_then(|n| n.to_str()).unwrap_or("workspace"));
+/// Bring up `project`'s window, opening it if needed.
+pub fn open_project(project: project::Project, cx: &mut App) {
+    let open = cx.global::<Projects>().0.iter().find(|(p, app, _)| p.same_files(&project) && app.upgrade().is_some()).map(|(_, _, w)| *w);
+    match open {
+        Some(window) => _ = window.update(cx, |_, window, _| window.activate_window()),
+        None => open_main_window(project, launch::Request::default(), cx),
+    }
+}
+
+fn open_main_window(project: project::Project, req: launch::Request, cx: &mut App) {
+    if project.members.is_empty() {
+        launch::remember_root(&project.root);
+    }
+    let title = format!("Kit — {}", project.name);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
         // Unified toolbar: the app draws the title bar and owns dragging; traffic lights are
@@ -236,14 +258,14 @@ fn open_main_window(root: std::path::PathBuf, req: launch::Request, cx: &mut App
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
-    let r = root.clone();
+    let p = project.clone();
     let (window, app) = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
-            let mut app = app::KitApp::new(r, window, cx);
+            let mut app = app::KitApp::new(p, window, cx);
             app.pending_open = Some(req);
             app
         })
     })
     .expect("failed to open window");
-    cx.global_mut::<Projects>().0.push((root, app.downgrade(), window));
+    cx.global_mut::<Projects>().0.push((project, app.downgrade(), window));
 }

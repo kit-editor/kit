@@ -13,6 +13,7 @@ use gpui_kit::component::{ActiveTheme, Disableable as _, IconName, InteractiveEl
 use gpui_kit::prelude::FluentBuilder;
 use kit_index::{Conf, DeclId, FileId, Index, Target, UsageKind};
 mod appearance;
+mod projects;
 mod settings_view;
 mod tabs;
 
@@ -54,7 +55,7 @@ struct Results {
 }
 
 pub struct KitApp {
-    root: PathBuf,
+    pub project: crate::project::Project,
     focus_handle: FocusHandle,
     index: Option<Arc<Index>>,
     index_time: Duration,
@@ -80,6 +81,7 @@ pub struct KitApp {
     settings_open: bool,
     settings_page: SettingsPage,
     appearance: appearance::AppearanceControls,
+    workspace_draft: Option<projects::Draft>,
     _appearance: Subscription,
     /// Short-lived message at the bottom of the code view.
     toast: Option<SharedString>,
@@ -102,7 +104,7 @@ const EMPTY_HINTS: &[(&str, &str)] = &[
 ];
 
 impl KitApp {
-    pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(project: crate::project::Project, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
         settings.apply(window, cx);
         // "System" follows macOS light/dark switches live.
@@ -120,19 +122,19 @@ impl KitApp {
         let tree_state = cx.new(|cx| TreeState::new(cx));
         let palette = cx.new(|cx| CommandState::new(window, cx));
 
-        let build_root = root.clone();
+        let (build_root, members) = (project.root.clone(), project.members.clone());
         let index_task = cx.spawn_in(window, async move |this, cx| {
             let built = cx
                 .background_spawn(async move {
                     let t = Instant::now();
-                    Index::build(&build_root).map(|i| (i, t.elapsed()))
+                    Index::build_scoped(&build_root, &members).map(|i| (i, t.elapsed()))
                 })
                 .await;
             _ = this.update_in(cx, |this, window, cx| this.on_index(built, window, cx));
         });
 
         let this = Self {
-            root,
+            project,
             focus_handle: focus,
             index: None,
             index_time: Duration::ZERO,
@@ -155,9 +157,14 @@ impl KitApp {
             drag_pending: Rc::default(),
             settings,
             // Development aid: KIT_PAGE=settings|shortcuts starts on that settings page.
-            settings_open: std::env::var("KIT_PAGE").is_ok_and(|p| p == "settings" || p == "shortcuts"),
-            settings_page: if std::env::var("KIT_PAGE").is_ok_and(|p| p == "shortcuts") { SettingsPage::Shortcuts } else { SettingsPage::default() },
+            settings_open: std::env::var("KIT_PAGE").is_ok_and(|p| ["settings", "projects", "shortcuts"].contains(&p.as_str())),
+            settings_page: match std::env::var("KIT_PAGE").as_deref() {
+                Ok("shortcuts") => SettingsPage::Shortcuts,
+                Ok("projects") => SettingsPage::Projects,
+                _ => SettingsPage::default(),
+            },
             appearance: appearance_controls,
+            workspace_draft: None,
             _appearance: appearance,
             toast: None,
             _toast_task: Task::ready(()),
@@ -206,7 +213,7 @@ impl KitApp {
             return;
         }
         let Some(path) = req.file() else { return };
-        let rel = path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().to_string();
+        let rel = path.strip_prefix(&self.project.root).unwrap_or(path).to_string_lossy().to_string();
         match self.tree_files.get(&SharedString::from(rel)).copied() {
             Some(file) => {
                 let loc = Loc { file, line: req.line.unwrap_or(1).saturating_sub(1), col: req.col.unwrap_or(1).saturating_sub(1) };
@@ -857,7 +864,7 @@ impl KitApp {
 
     /// (icon, label, tree item to reveal); the project crumb has no tree item.
     fn breadcrumb(&self, cx: &App) -> Vec<(AnyElement, SharedString, Option<SharedString>)> {
-        let project = self.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let project = self.project.name.clone();
         let folder = |cx: &App| gpui_kit::component::Icon::new(IconName::Folder).small().text_color(cx.theme().muted_foreground).into_any_element();
         let mut out: Vec<(AnyElement, SharedString, Option<SharedString>)> = vec![(folder(cx), project.into(), None)];
         let (Some(index), Some(f)) = (&self.index, self.current()) else { return out };

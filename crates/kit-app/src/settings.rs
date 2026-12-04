@@ -29,6 +29,23 @@ pub struct Settings {
     pub dark_theme: Option<String>,
     /// What the user changed on top of each theme, by theme name.
     pub tweaks: BTreeMap<String, Tweaks>,
+    /// Folders holding repos (e.g. ~/projects/work): where workspaces pick their repos.
+    pub project_folders: Vec<PathBuf>,
+    pub workspaces: Vec<Workspace>,
+}
+
+/// Repos indexed together in one window, so navigation crosses between them.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Workspace {
+    pub name: String,
+    pub repos: Vec<PathBuf>,
+}
+
+impl Workspace {
+    pub fn project(&self) -> Option<crate::project::Project> {
+        crate::project::Project::workspace(&self.name, &self.repos)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -107,7 +124,15 @@ impl Tweaks {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { color_mode: ColorMode::System, code_font_size: 13.0, light_theme: None, dark_theme: None, tweaks: BTreeMap::new() }
+        Self {
+            color_mode: ColorMode::System,
+            code_font_size: 13.0,
+            light_theme: None,
+            dark_theme: None,
+            tweaks: BTreeMap::new(),
+            project_folders: Vec::new(),
+            workspaces: Vec::new(),
+        }
     }
 }
 

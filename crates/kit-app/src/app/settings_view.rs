@@ -9,6 +9,7 @@ use gpui_kit::component::Icon;
 pub enum SettingsPage {
     #[default]
     Appearance,
+    Projects,
     Shortcuts,
 }
 
@@ -51,6 +52,8 @@ impl KitApp {
     }
 
     pub(super) fn update_settings(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut crate::settings::Settings)) {
+        // Start from the file: another window may have saved since this one loaded it.
+        self.settings = crate::settings::Settings::load();
         f(&mut self.settings);
         self.settings.save();
         self.settings.apply(window, cx);
@@ -58,7 +61,7 @@ impl KitApp {
         cx.notify();
     }
 
-    /// Narrow icon rail on the far left; the profile button at the bottom opens settings.
+    /// Narrow icon rail on the far left; the gear at the bottom opens settings.
     pub(super) fn render_rail(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let files_on = self.sidebar_open && !self.settings_open;
         let settings_on = self.settings_open;
@@ -118,7 +121,7 @@ impl KitApp {
             .child(div().flex_1())
             .child(
                 div().pb_3().child(
-                    rail_button("rail-profile", Lucide::CircleUser, settings_on)
+                    rail_button("rail-settings", Lucide::Settings, settings_on)
                         .tooltip_with_action("Instellingen", &OpenSettings, None)
                         .on_click(cx.listener(|this, _, window, cx| this.show_settings(!this.settings_open, window, cx))),
                 ),
@@ -139,6 +142,7 @@ impl KitApp {
         let nav = self.render_settings_nav(window, cx);
         let page = match self.settings_page {
             SettingsPage::Appearance => self.render_appearance(cx).into_any_element(),
+            SettingsPage::Projects => self.render_projects(cx).into_any_element(),
             SettingsPage::Shortcuts => self.render_shortcuts(cx).into_any_element(),
         };
         let theme = cx.theme();
@@ -184,6 +188,7 @@ impl KitApp {
                 }))
         };
         let appearance = item("nav-appearance", Lucide::SunMoon, "Weergave", SettingsPage::Appearance, cx);
+        let projects = item("nav-projects", Lucide::FolderGit2, "Projecten", SettingsPage::Projects, cx);
         let shortcuts = item("nav-shortcuts", Lucide::Keyboard, "Sneltoetsen", SettingsPage::Shortcuts, cx);
         let theme = cx.theme();
         v_flex()
@@ -204,6 +209,7 @@ impl KitApp {
                     .gap_0p5()
                     .child(div().px_2().pt_2().pb_1().text_sm().text_color(theme.muted_foreground).child("App"))
                     .child(appearance)
+                    .child(projects)
                     .child(shortcuts),
             )
             .child(div().flex_1())
@@ -230,7 +236,7 @@ impl KitApp {
             )
     }
 
-    fn page_header(title: &'static str, subtitle: &'static str, cx: &App) -> impl IntoElement + use<> {
+    pub(super) fn page_header(title: &'static str, subtitle: &'static str, cx: &App) -> impl IntoElement + use<> {
         v_flex()
             .pt_10()
             .pb_8()
