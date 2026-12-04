@@ -1,11 +1,13 @@
 //! Kit: fast native code browser. `kit [path]` opens a folder (default: current dir).
 
 mod app;
+mod backdrop;
 mod definitions;
 mod icons;
 mod launch;
 mod palette;
 mod settings;
+mod themes;
 mod tree;
 
 use gpui_kit::*;
@@ -154,6 +156,7 @@ fn main() {
         .with_assets(AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            themes::Catalog::reload(cx);
             bind_keys(cx);
             cx.set_global(Projects::default());
             cx.on_window_closed(|cx, closed| {

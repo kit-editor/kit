@@ -746,7 +746,10 @@ impl KitApp {
         let theme = cx.theme();
         v_flex()
             .size_full()
+            .relative()
+            .overflow_hidden()
             .bg(theme.sidebar)
+            .children(crate::backdrop::glass(point(RAIL_W, px(0.)), window, cx))
             .child(self.drag_region("sidebar-bar").h(TOOLBAR_H).flex_none().flex().items_center().border_b_1().border_color(theme.border).child(nav))
             .child(
                 div().px_2().py_2().flex_none().child(
@@ -999,8 +1002,8 @@ const TRAFFIC_LIGHTS_W: Pixels = px(90.);
 
 impl Render for KitApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rail = self.render_rail(cx);
-        let settings = self.settings_open.then(|| self.render_settings(cx));
+        let rail = self.render_rail(window, cx);
+        let settings = self.settings_open.then(|| self.render_settings(window, cx));
         let toolbar = self.render_toolbar(window, cx);
         let sidebar = self.sidebar_open.then(|| self.render_sidebar(window, cx));
         let results = self.render_results(cx);
@@ -1075,6 +1078,8 @@ impl Render for KitApp {
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
+            .relative()
+            .children(crate::backdrop::scene(cx))
             .child(h_flex().flex_1().min_h_0().child(rail).child(div().flex_1().min_w_0().h_full().child(main)))
     }
 }

@@ -47,7 +47,7 @@ impl KitApp {
     }
 
     /// Narrow icon rail on the far left; the profile button at the bottom opens settings.
-    pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_rail(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let files_on = self.sidebar_open && !self.settings_open;
         let settings_on = self.settings_open;
         let theme = cx.theme();
@@ -114,11 +114,20 @@ impl KitApp {
                         })),
                 ),
             );
-        v_flex().w(RAIL_W).flex_none().h_full().bg(theme.sidebar).child(strip).child(rail)
+        v_flex()
+            .w(RAIL_W)
+            .flex_none()
+            .h_full()
+            .relative()
+            .overflow_hidden()
+            .bg(theme.sidebar)
+            .children(crate::backdrop::glass(point(px(0.), px(0.)), window, cx))
+            .child(strip)
+            .child(rail)
     }
 
-    pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let nav = self.render_settings_nav(cx);
+    pub(super) fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let nav = self.render_settings_nav(window, cx);
         let page = match self.settings_page {
             SettingsPage::Appearance => self.render_appearance(cx).into_any_element(),
             SettingsPage::Shortcuts => self.render_shortcuts(cx).into_any_element(),
@@ -143,7 +152,7 @@ impl KitApp {
             )
     }
 
-    fn render_settings_nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_settings_nav(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let page = self.settings_page;
         let item = |id: &'static str, icon: Lucide, label: &'static str, target: SettingsPage, cx: &mut Context<Self>| {
             let selected = page == target;
@@ -172,9 +181,12 @@ impl KitApp {
             .w(NAV_W)
             .flex_none()
             .h_full()
+            .relative()
+            .overflow_hidden()
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
+            .children(crate::backdrop::glass(point(RAIL_W, px(0.)), window, cx))
             .child(self.drag_region("settings-nav-bar").h(TOOLBAR_H).w_full().flex_none())
             .child(div().px_4().pb_3().text_lg().font_weight(FontWeight::SEMIBOLD).child("Instellingen"))
             .child(

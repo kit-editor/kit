@@ -1,9 +1,13 @@
 //! User settings, persisted as JSON in ~/Library/Application Support/Kit/settings.json.
 
-use gpui_kit::component::{Theme, ThemeMode};
+use crate::themes::{self, Catalog};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -20,11 +24,90 @@ pub struct Settings {
     pub color_mode: ColorMode,
     /// Code font size in points.
     pub code_font_size: f32,
+    /// Theme names; unset or unknown means the stock theme for that mode.
+    pub light_theme: Option<String>,
+    pub dark_theme: Option<String>,
+    /// What the user changed on top of each theme, by theme name.
+    pub tweaks: BTreeMap<String, Tweaks>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tweaks {
+    /// Deep-merged into the theme: `{"colors": {…}, "highlight": {"editor.background": …, "syntax": {…}}}`.
+    pub overrides: Map<String, Value>,
+    pub backdrop: Option<Backdrop>,
+}
+
+/// A picture behind the window, seen through the code view and (blurred) the side panels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Backdrop {
+    pub image: PathBuf,
+    /// How much of the picture shows behind the code, 0–1.
+    pub code: f32,
+    /// How much of the blurred picture shows behind the side panels, 0–1.
+    pub panels: f32,
+}
+
+impl Default for Backdrop {
+    fn default() -> Self {
+        Self { image: PathBuf::new(), code: 0.25, panels: 0.5 }
+    }
+}
+
+/// The settings a colour picker edits: a path into a theme's JSON.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColorRole {
+    EditorBackground,
+    Accent,
+}
+
+impl ColorRole {
+    /// The theme keys the role sets, as (section, key).
+    fn keys(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            ColorRole::EditorBackground => &[("highlight", "editor.background")],
+            ColorRole::Accent => &[
+                ("colors", "primary.background"),
+                ("colors", "primary.hover.background"),
+                ("colors", "primary.active.background"),
+                ("colors", "ring"),
+                ("colors", "link"),
+                ("colors", "caret"),
+            ],
+        }
+    }
+}
+
+impl Tweaks {
+    pub fn color(&self, role: ColorRole) -> Option<&str> {
+        let (section, key) = role.keys()[0];
+        self.overrides.get(section)?.get(key)?.as_str()
+    }
+
+    pub fn set_color(&mut self, role: ColorRole, hex: Option<String>) {
+        for (section, key) in role.keys() {
+            let entry = self.overrides.entry(*section).or_insert_with(|| Value::Object(Map::new()));
+            let Some(map) = entry.as_object_mut() else { continue };
+            match &hex {
+                Some(h) => _ = map.insert((*key).into(), Value::String(h.clone())),
+                None => _ = map.remove(*key),
+            }
+            if map.is_empty() {
+                self.overrides.remove(*section);
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.overrides.is_empty() && self.backdrop.is_none()
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { color_mode: ColorMode::System, code_font_size: 13.0 }
+        Self { color_mode: ColorMode::System, code_font_size: 13.0, light_theme: None, dark_theme: None, tweaks: BTreeMap::new() }
     }
 }
 
@@ -57,15 +140,46 @@ impl Settings {
         }
     }
 
+    pub fn theme_name(&self, mode: ThemeMode) -> Option<&str> {
+        if mode.is_dark() { self.dark_theme.as_deref() } else { self.light_theme.as_deref() }
+    }
+
+    pub fn tweaks(&self, theme: &str) -> Option<&Tweaks> {
+        self.tweaks.get(theme)
+    }
+
+    /// Edit the tweaks of `theme`, dropping the entry once nothing is left in it.
+    pub fn edit_tweaks(&mut self, theme: &str, f: impl FnOnce(&mut Tweaks)) {
+        let tweaks = self.tweaks.entry(theme.to_string()).or_default();
+        f(tweaks);
+        if tweaks.is_empty() {
+            self.tweaks.remove(theme);
+        }
+    }
+
+    fn resolve(&self, mode: ThemeMode, cx: &App) -> Rc<ThemeConfig> {
+        let base = Catalog::global(cx).get(self.theme_name(mode), mode);
+        match self.tweaks(&base.name) {
+            Some(t) if !t.overrides.is_empty() => Rc::new(themes::with_overrides(base, &t.overrides)),
+            _ => base.clone(),
+        }
+    }
+
     /// Push these settings into the GPUI Kit theme (refreshes every window).
     pub fn apply(&self, window: &mut Window, cx: &mut App) {
+        let (light, dark) = (self.resolve(ThemeMode::Light, cx), self.resolve(ThemeMode::Dark, cx));
+        let theme = Theme::global_mut(cx);
+        theme.light_theme = light;
+        theme.dark_theme = dark;
         match self.color_mode {
             ColorMode::System => Theme::sync_system_appearance(Some(window), cx),
             ColorMode::Light => Theme::change(ThemeMode::Light, Some(window), cx),
             ColorMode::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
         }
-        // A mode change reloads the theme, so the font size goes on afterwards.
-        Theme::global_mut(cx).mono_font_size = px(self.code_font_size);
-        cx.refresh_windows();
+        let active = Theme::global(cx).theme_name().to_string();
+        let backdrop = self.tweaks(&active).and_then(|t| t.backdrop.clone());
+        // A mode change reloads the theme, so these go on afterwards.
+        Theme::update(cx, |theme| theme.mono_font_size = px(self.code_font_size));
+        crate::backdrop::install(backdrop, cx);
     }
 }

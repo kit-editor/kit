@@ -1,0 +1,126 @@
+//! The active theme's background picture. The code view shows it dimmed; the side panels
+//! show a blurred copy lined up with it (glass), made once and kept in the cache folder.
+
+use crate::settings::Backdrop;
+use gpui_kit::component::{ActiveTheme, Theme};
+use gpui_kit::*;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+pub struct Active {
+    /// The theme's own background colour, under the picture.
+    pub base: Hsla,
+    pub settings: Backdrop,
+    /// The blurred copy; `None` while it is being made or if the picture cannot be read.
+    pub blurred: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct State(Option<Active>);
+
+impl Global for State {}
+
+pub fn active(cx: &App) -> Option<&Active> {
+    cx.try_global::<State>().and_then(|s| s.0.as_ref())
+}
+
+/// Show `backdrop` behind the windows (or nothing): the surfaces it should show through
+/// become transparent.
+pub fn install(backdrop: Option<Backdrop>, cx: &mut App) {
+    let Some(settings) = backdrop.filter(|b| b.image.is_file()) else {
+        cx.set_global(State(None));
+        return;
+    };
+    let base = cx.theme().background;
+    let blurred = blurred_path(&settings.image);
+    let ready = blurred.as_ref().filter(|p| p.is_file()).cloned();
+    if ready.is_none()
+        && let Some(out) = blurred
+    {
+        let src = settings.image.clone();
+        cx.spawn(async move |cx| {
+            let made = cx.background_spawn(async move { make_blurred(&src, &out).map(|_| out) }).await;
+            _ = cx.update(|cx| {
+                if let Ok(out) = made
+                    && let Some(active) = cx.global_mut::<State>().0.as_mut()
+                {
+                    active.blurred = Some(out);
+                }
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+    Theme::update(cx, |theme| {
+        let clear = theme.transparent;
+        theme.background = clear;
+        theme.sidebar = clear;
+        theme.title_bar = clear;
+        theme.tab_bar = clear;
+        let mut highlight = (*theme.highlight_theme).clone();
+        highlight.style.editor_background = Some(clear);
+        highlight.style.editor_gutter_background = Some(clear);
+        theme.highlight_theme = std::sync::Arc::new(highlight);
+    });
+    cx.set_global(State(Some(Active { base, settings, blurred: ready })));
+}
+
+/// The picture across the whole window, behind everything.
+pub fn scene(cx: &App) -> Option<AnyElement> {
+    let a = active(cx)?;
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .bg(a.base)
+            .child(img(a.settings.image.clone()).size_full().object_fit(ObjectFit::Cover).opacity(a.settings.code))
+            .into_any_element(),
+    )
+}
+
+/// The glass under a side panel whose top-left corner sits at `origin` in the window.
+/// Put it first in a `relative().overflow_hidden()` panel.
+pub fn glass(origin: Point<Pixels>, window: &Window, cx: &App) -> Option<AnyElement> {
+    let a = active(cx)?;
+    let size = window.viewport_size();
+    let picture = a.blurred.clone().unwrap_or_else(|| a.settings.image.clone());
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .bg(a.base)
+            .child(
+                img(picture)
+                    .absolute()
+                    .left(-origin.x)
+                    .top(-origin.y)
+                    .w(size.width)
+                    .h(size.height)
+                    .object_fit(ObjectFit::Cover)
+                    .opacity(a.settings.panels),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Where the blurred copy of `image` lives; it changes when the picture does.
+fn blurred_path(image: &Path) -> Option<PathBuf> {
+    let meta = std::fs::metadata(image).ok()?;
+    let mut h = std::hash::DefaultHasher::new();
+    (image, meta.len(), meta.modified().ok()).hash(&mut h);
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(format!("Library/Caches/Kit/backdrops/{:016x}.png", h.finish())))
+}
+
+fn make_blurred(src: &Path, out: &Path) -> anyhow::Result<()> {
+    // Blur a small copy: cheap, and the GPU scales it back up without visible loss.
+    let small = image::open(src)?.thumbnail(640, 640).to_rgba8();
+    let blurred = image::imageops::fast_blur(&small, 14.);
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = out.with_extension("tmp.png");
+    blurred.save(&tmp)?;
+    std::fs::rename(tmp, out)?;
+    Ok(())
+}
