@@ -9,7 +9,8 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tree::{TreeState, tree};
-use gpui_kit::component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme, Disableable as _, IconName, InteractiveElementExt as _, Selectable as _, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use kit_index::{Conf, DeclId, FileId, Index, Target, UsageKind};
 use crate::icons;
@@ -65,6 +66,10 @@ pub struct KitApp {
     forward: Vec<Loc>,
     recent: Vec<FileId>,
     results: Option<Results>,
+    results_open: bool,
+    sidebar_open: bool,
+    /// Left mouse went down on an empty toolbar spot: the next drag moves the window.
+    drag_pending: Rc<Cell<bool>>,
     status: SharedString,
     _index_task: Task<()>,
     _usages_task: Task<()>,
@@ -149,6 +154,9 @@ impl KitApp {
             forward: Vec::new(),
             recent: Vec::new(),
             results: None,
+            results_open: false,
+            sidebar_open: true,
+            drag_pending: Rc::default(),
             status: "indexeren…".into(),
             _index_task: index_task,
             _usages_task: Task::ready(()),
@@ -359,6 +367,7 @@ impl KitApp {
     fn find_usages_of(&mut self, d: DeclId, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index.clone() else { return };
         let name = index.decl(d).name.to_string();
+        self.results_open = true;
         self.results = Some(Results {
             title: format!("Usages van ‘{name}’ — zoeken…").into(),
             rows: Vec::new(),
@@ -427,12 +436,23 @@ impl KitApp {
     }
 
     fn close_panel(&mut self, _: &ClosePanel, _: &mut Window, cx: &mut Context<Self>) {
-        self.results = None;
+        self.results_open = false;
+        cx.notify();
+    }
+
+    fn toggle_results(&mut self, _: &ToggleResults, _: &mut Window, cx: &mut Context<Self>) {
+        self.results_open = !self.results_open;
+        cx.notify();
+    }
+
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
         cx.notify();
     }
 
     fn show_results(&mut self, title: String, rows: Vec<ResultRow>, cx: &mut Context<Self>) {
         self.results = Some(Results { title: title.into(), rows, loading: false, took: None });
+        self.results_open = true;
         cx.notify();
     }
 
@@ -567,14 +587,22 @@ impl KitApp {
                 })
         })
         .text_sm()
-        .p_1()
-        .bg(cx.theme().sidebar)
+        .px_1()
         .text_color(cx.theme().sidebar_foreground)
         .h_full()
     }
 
     fn render_results(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let r = self.results.as_ref()?;
+        if !self.results_open {
+            return None;
+        }
+        static EMPTY: std::sync::LazyLock<Results> = std::sync::LazyLock::new(|| Results {
+            title: "Nog geen resultaten — ⌥⌘B implementaties, ⌥F7 usages".into(),
+            rows: Vec::new(),
+            loading: false,
+            took: None,
+        });
+        let r = self.results.as_ref().unwrap_or(&EMPTY);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let mut list = v_flex().id("results-list").flex_1().overflow_y_scroll().px_1().pb_1();
@@ -631,7 +659,7 @@ impl KitApp {
                                 .cursor_pointer()
                                 .child("esc ✕")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.results = None;
+                                    this.results_open = false;
                                     cx.notify();
                                 })),
                         ),
@@ -640,23 +668,162 @@ impl KitApp {
         )
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (icon, path) = match (&self.index, self.current) {
-            (Some(index), Some(f)) => (Some(icons::file_icon(index, f)), index.files[f as usize].path.to_string_lossy().to_string()),
-            _ => (None, self.root.display().to_string()),
-        };
+    /// An empty toolbar spot that moves the window (and zooms it on double click).
+    fn drag_region(&self, id: &'static str) -> Stateful<Div> {
+        let (down, up, moved) = (self.drag_pending.clone(), self.drag_pending.clone(), self.drag_pending.clone());
+        div()
+            .id(id)
+            .window_control_area(WindowControlArea::Drag)
+            .on_double_click(|_, window, _| window.titlebar_double_click())
+            // Buttons prevent the default on press; only bare toolbar starts a move.
+            .on_mouse_down(MouseButton::Left, move |_, window, _| down.set(!window.default_prevented()))
+            .on_mouse_up(MouseButton::Left, move |_, _, _| up.set(false))
+            .on_mouse_move(move |e: &MouseMoveEvent, window, _| {
+                if e.pressed_button != Some(MouseButton::Left) {
+                    moved.set(false);
+                } else if moved.replace(false) {
+                    window.start_window_move();
+                }
+            })
+    }
+
+    /// Sidebar toggle + back / forward, right of the traffic lights.
+    fn render_nav_buttons(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let lights = if window.is_fullscreen() { px(10.) } else { TRAFFIC_LIGHTS_W };
         h_flex()
-            .h(px(30.))
             .flex_none()
-            .px_3()
-            .gap_2()
+            .pl(lights)
+            .gap_0p5()
+            .child(
+                Button::new("toggle-sidebar")
+                    .ghost()
+                    .small()
+                    .icon(IconName::PanelLeft)
+                    .tooltip_with_action("Zijbalk", &ToggleSidebar, None)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar_open = !this.sidebar_open;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("nav-back")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowLeft)
+                    .disabled(self.back.is_empty())
+                    .tooltip_with_action("Terug", &NavigateBack, None)
+                    .on_click(cx.listener(|this, _, window, cx| this.navigate_back(&NavigateBack, window, cx))),
+            )
+            .child(
+                Button::new("nav-forward")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowRight)
+                    .disabled(self.forward.is_empty())
+                    .tooltip_with_action("Vooruit", &NavigateForward, None)
+                    .on_click(cx.listener(|this, _, window, cx| this.navigate_forward(&NavigateForward, window, cx))),
+            )
+    }
+
+    /// Top of the sidebar: room for the traffic lights, the nav buttons, then a search row.
+    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let nav = self.render_nav_buttons(window, cx);
+        let tree = self.render_tree(cx);
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .bg(theme.sidebar)
+            .child(self.drag_region("sidebar-bar").h(TOOLBAR_H).flex_none().flex().items_center().child(nav))
+            .child(
+                div().px_2().pb_2().flex_none().child(
+                    h_flex()
+                        .id("sidebar-search")
+                        .h(px(30.))
+                        .px_2()
+                        .gap_2()
+                        .rounded(theme.radius)
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.list_hover))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_palette(Mode::Class, window, cx)))
+                        .child(gpui_kit::component::Icon::new(IconName::Search).small())
+                        .child(div().flex_1().child("Zoeken"))
+                        .child(div().text_xs().child("⌘O")),
+                ),
+            )
+            .child(div().flex_1().min_h_0().child(tree))
+    }
+
+    /// Main toolbar: breadcrumb (project / repo / module / file) and panel toggles.
+    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let nav = (!self.sidebar_open).then(|| self.render_nav_buttons(window, cx));
+        let crumbs = self.breadcrumb(cx);
+        let results_open = self.results_open;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let mut bar = h_flex().size_full().gap_2().pr_2().pl_3().text_sm();
+        let n = crumbs.len();
+        for (i, (icon, label)) in crumbs.into_iter().enumerate() {
+            if i > 0 {
+                bar = bar.child(div().text_color(muted).child("/"));
+            }
+            let last = i + 1 == n;
+            bar = bar.child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_none()
+                    .when(!last, |d| d.text_color(muted))
+                    .when(last, |d| d.font_weight(FontWeight::MEDIUM))
+                    .child(icon)
+                    .child(label),
+            );
+        }
+        let bar = bar.child(div().flex_1()).child(
+            Button::new("toggle-results")
+                .ghost()
+                .small()
+                .icon(IconName::PanelBottom)
+                .selected(results_open)
+                .tooltip_with_action("Resultaten", &ToggleResults, None)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.results_open = !this.results_open;
+                    cx.notify();
+                })),
+        );
+        self.drag_region("main-bar")
+            .h(TOOLBAR_H)
+            .flex_none()
+            .flex()
+            .items_center()
             .border_b_1()
             .border_color(theme.border)
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .children(icon.map(|i| icons::icon(i, cx)))
-            .child(path)
+            .children(nav)
+            .child(bar)
+    }
+
+    fn breadcrumb(&self, cx: &App) -> Vec<(AnyElement, SharedString)> {
+        let project = self.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let folder = |cx: &App| gpui_kit::component::Icon::new(IconName::Folder).small().text_color(cx.theme().muted_foreground).into_any_element();
+        let mut out: Vec<(AnyElement, SharedString)> = vec![(folder(cx), project.into())];
+        let (Some(index), Some(f)) = (&self.index, self.current) else { return out };
+        let path = index.files[f as usize].path.to_string_lossy().to_string();
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.len() > 1 {
+            out.push((icons::icon("folder", cx), parts[0].to_string().into()));
+        }
+        // Deepest module (a directory with a build file) below the repo folder.
+        if let Some(module) = (2..parts.len())
+            .rev()
+            .map(|k| parts[..k].join("/"))
+            .find(|dir| self.tree_icons.get(&SharedString::from(format!("dir:{dir}"))) == Some(&"module"))
+        {
+            let name = module.rsplit('/').next().unwrap_or(&module).to_string();
+            out.push((icons::icon("module", cx), name.into()));
+        }
+        let file = parts.last().copied().unwrap_or_default().to_string();
+        out.push((icons::icon(icons::file_icon(index, f), cx), file.into()));
+        out
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -718,16 +885,20 @@ impl Focusable for KitApp {
     }
 }
 
+const TOOLBAR_H: Pixels = px(48.);
+/// Space reserved for the macOS traffic lights (positioned in `main.rs`).
+const TRAFFIC_LIGHTS_W: Pixels = px(90.);
+
 impl Render for KitApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tree = self.render_tree(cx);
-        let header = self.render_header(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let toolbar = self.render_toolbar(window, cx);
+        let sidebar = self.sidebar_open.then(|| self.render_sidebar(window, cx));
         let results = self.render_results(cx);
         let status = self.render_status(cx);
         let theme = cx.theme();
         let code = v_flex()
             .size_full()
-            .child(header)
+            .child(toolbar)
             .child(
                 div().flex_1().min_h_0().child(
                     Editor::new(&self.editor)
@@ -740,6 +911,14 @@ impl Render for KitApp {
                 ),
             )
             .children(results);
+
+        let main = match sidebar {
+            Some(sidebar) => h_resizable("kit-main")
+                .child(resizable_panel().size(px(300.)).size_range(px(180.)..px(600.)).child(sidebar))
+                .child(code.into_any_element())
+                .into_any_element(),
+            None => code.into_any_element(),
+        };
 
         v_flex()
             .id("kit")
@@ -758,13 +937,9 @@ impl Render for KitApp {
             .on_action(cx.listener(Self::navigate_back))
             .on_action(cx.listener(Self::navigate_forward))
             .on_action(cx.listener(Self::close_panel))
-            .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("kit-main")
-                        .child(resizable_panel().size(px(300.)).child(tree))
-                        .child(code.into_any_element()),
-                ),
-            )
+            .on_action(cx.listener(Self::toggle_results))
+            .on_action(cx.listener(Self::toggle_sidebar))
+            .child(div().flex_1().min_h_0().child(main))
             .child(status)
     }
 }

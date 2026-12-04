@@ -24,6 +24,8 @@ actions!(
         NavigateBack,
         NavigateForward,
         ClosePanel,
+        ToggleSidebar,
+        ToggleResults,
     ]
 );
 
@@ -64,6 +66,11 @@ fn bind_keys(cx: &mut App) {
         }
     }
     bindings.push(KeyBinding::new("escape", ClosePanel, Some("KitApp")));
+    // IntelliJ tool windows: ⌘1 project, ⌘3 find.
+    for ctx in [None, Some("Input")] {
+        bindings.push(KeyBinding::new("cmd-1", ToggleSidebar, ctx));
+        bindings.push(KeyBinding::new("cmd-3", ToggleResults, ctx));
+    }
     cx.bind_keys(bindings);
 }
 
@@ -109,7 +116,14 @@ fn open_main_window(root: std::path::PathBuf, cx: &mut App) {
     let title = format!("Kit — {}", root.file_name().and_then(|n| n.to_str()).unwrap_or("workspace"));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
-        titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+        // Unified toolbar: the app draws the title bar and owns dragging; traffic lights are
+        // centred in the 48 px toolbar.
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(16.), px(16.))),
+        }),
+        app_owns_titlebar_drag: true,
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| app::KitApp::new(root, window, cx)))

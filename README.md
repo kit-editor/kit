@@ -51,6 +51,8 @@ Zonder map (bv. vanuit Finder of het Dock) vraagt Kit welke map het moet openen.
 | ⌥⌘B | implementaties / overrides |
 | ⌥F7 | find usages |
 | ⌘[ / ⌘] (of ⌥⌘← / ⌥⌘→) | terug / vooruit |
+| ⌘1 | zijbalk aan/uit |
+| ⌘3 | resultatenpaneel aan/uit |
 | esc | resultatenpaneel sluiten |
 
 `KIT_DEBUG=1` logt navigatie naar stderr; `KIT_OPEN=pad:regel` opent na het indexeren meteen een bestand.
