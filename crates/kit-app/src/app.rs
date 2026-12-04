@@ -9,10 +9,12 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tree::{TreeState, tree};
-use gpui_kit::component::{ActiveTheme, IconName, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use kit_index::{Conf, DeclId, FileId, Index, Target, UsageKind};
+use crate::icons;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -25,9 +27,14 @@ struct Loc {
     col: u32,
 }
 
+enum Badge {
+    Icon(&'static str),
+    Text(&'static str, Hsla),
+}
+
 struct ResultRow {
     loc: Loc,
-    badge: (&'static str, Hsla),
+    badge: Badge,
     title: SharedString,
     detail: SharedString,
 }
@@ -47,6 +54,8 @@ pub struct KitApp {
     shared: Rc<RefCell<Shared>>,
     editor: Entity<EditorState>,
     tree_state: Entity<TreeState>,
+    tree_icons: Rc<HashMap<SharedString, &'static str>>,
+    tree_files: Rc<HashMap<SharedString, FileId>>,
     palette: Entity<CommandState>,
     palette_mode: Mode,
     palette_entries: Vec<palette::Entry>,
@@ -67,6 +76,7 @@ const WELCOME: &str = "\
 //   ⌘O  / ⌘N        ga naar class
 //   ⌘⇧O / ⌘⇧N       ga naar bestand
 //   ⌥⌘O             ga naar symbool
+//   ⌘E  / ⌘⇧E       recente bestanden
 //   ⌘-klik / ⌘B     ga naar definitie (op een declaratie: usages)
 //   ⌥⌘B             implementaties
 //   ⌥F7             find usages
@@ -128,6 +138,8 @@ impl KitApp {
             shared,
             editor,
             tree_state,
+            tree_icons: Rc::default(),
+            tree_files: Rc::default(),
             palette,
             palette_mode: Mode::Class,
             palette_entries: Vec::new(),
@@ -147,14 +159,24 @@ impl KitApp {
         match built {
             Ok((index, took)) => {
                 let index = Arc::new(index);
-                let items = crate::tree::build(&index);
-                self.tree_state.update(cx, |t, cx| t.set_items(items, cx));
+                let tree = crate::tree::build(&index);
+                self.tree_icons = Rc::new(tree.icons);
+                self.tree_files = Rc::new(tree.files);
+                self.tree_state.update(cx, |t, cx| t.set_items(tree.items, cx));
                 self.shared.borrow_mut().index = Some(index.clone());
                 self.index = Some(index);
                 self.index_time = took;
                 self.status = "klaar — ⌘O om een class te zoeken".into();
                 let welcome = WELCOME.replace("indexeren…", "klaar");
                 self.editor.update(cx, |st, cx| st.set_value(welcome, window, cx));
+                // Development aid: KIT_OPEN=path:line opens a file right after indexing.
+                if let Some((path, line)) = std::env::var("KIT_OPEN").ok().and_then(|v| {
+                    let (p, l) = v.rsplit_once(':')?;
+                    Some((p.to_string(), l.parse::<u32>().ok()?))
+                }) && let Some(&file) = self.tree_files.get(&SharedString::from(path))
+                {
+                    self.jump(Loc { file, line: line.saturating_sub(1), col: 0 }, window, cx);
+                }
             }
             Err(e) => self.status = format!("indexeren mislukt: {e}").into(),
         }
@@ -263,7 +285,7 @@ impl KitApp {
                             Target::Decl(d) => decl_row(&index, *d),
                             Target::Local { .. } => ResultRow {
                                 loc: Loc { file: f, line, col },
-                                badge: ("x", rgb(0x8A8F98).into()),
+                                badge: Badge::Icon("variable"),
                                 title: res.name.clone().into(),
                                 detail: format!("lokaal · regel {}", line + 1).into(),
                             },
@@ -360,11 +382,11 @@ impl KitApp {
                     .map(|u| {
                         let path = index.files[u.file as usize].path.to_string_lossy();
                         let badge = match u.kind {
-                            UsageKind::Sure => ("●", rgb(0x3FB68B).into()),
-                            UsageKind::Likely => ("◐", rgb(0xE8A33D).into()),
-                            UsageKind::Possible => ("○", rgb(0x8A8F98).into()),
-                            UsageKind::Template => ("<>", rgb(0x42B883).into()),
-                            UsageKind::Import => ("im", rgb(0x8A8F98).into()),
+                            UsageKind::Sure => Badge::Text("●", rgb(0x3FB68B).into()),
+                            UsageKind::Likely => Badge::Text("◐", rgb(0xE8A33D).into()),
+                            UsageKind::Possible => Badge::Text("○", rgb(0x8A8F98).into()),
+                            UsageKind::Template => Badge::Text("<>", rgb(0x42B883).into()),
+                            UsageKind::Import => Badge::Text("im", rgb(0x8A8F98).into()),
                         };
                         ResultRow {
                             loc: Loc { file: u.file, line: u.line, col: u.col },
@@ -431,6 +453,10 @@ impl KitApp {
 
     fn go_to_symbol(&mut self, _: &GoToSymbol, window: &mut Window, cx: &mut Context<Self>) {
         self.open_palette(Mode::Symbol, window, cx);
+    }
+
+    fn recent_files(&mut self, _: &RecentFiles, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(Mode::Recent, window, cx);
     }
 
     fn open_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -518,16 +544,13 @@ impl KitApp {
 
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
+        let tree_icons = self.tree_icons.clone();
+        let tree_files = self.tree_files.clone();
         tree(&self.tree_state, move |ix, entry, _selected, _window, cx| {
             let item = entry.item().clone();
-            let icon = if !entry.is_folder() {
-                IconName::File
-            } else if entry.is_expanded() {
-                IconName::FolderOpen
-            } else {
-                IconName::Folder
-            };
+            let icon = icons::icon(tree_icons.get(&item.id).copied().unwrap_or(if entry.is_folder() { "folder" } else { "unknown" }), cx);
             let view = view.clone();
+            let tree_files = tree_files.clone();
             ListItem::new(ix)
                 .w_full()
                 .rounded(cx.theme().radius)
@@ -539,13 +562,8 @@ impl KitApp {
                     if item.is_folder() {
                         return;
                     }
-                    let id = item.id.clone();
-                    view.update(cx, |this, cx| {
-                        let Some(index) = this.index.clone() else { return };
-                        if let Some(file) = index.file_by_path(Path::new(id.as_ref())) {
-                            this.jump(Loc { file, line: 0, col: 0 }, window, cx);
-                        }
-                    });
+                    let Some(&file) = tree_files.get(&item.id) else { return };
+                    view.update(cx, |this, cx| this.jump(Loc { file, line: 0, col: 0 }, window, cx));
                 })
         })
         .text_sm()
@@ -572,7 +590,10 @@ impl KitApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.list_hover))
                     .on_click(cx.listener(move |this, _, window, cx| this.jump(loc, window, cx)))
-                    .child(div().flex_none().w(px(18.)).text_xs().text_color(row.badge.1).child(row.badge.0))
+                    .child(match row.badge {
+                        Badge::Icon(name) => icons::icon(name, cx),
+                        Badge::Text(t, c) => div().flex_none().w(px(16.)).text_xs().text_color(c).child(t).into_any_element(),
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -621,9 +642,9 @@ impl KitApp {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let path = match (&self.index, self.current) {
-            (Some(index), Some(f)) => index.files[f as usize].path.to_string_lossy().to_string(),
-            _ => self.root.display().to_string(),
+        let (icon, path) = match (&self.index, self.current) {
+            (Some(index), Some(f)) => (Some(icons::file_icon(index, f)), index.files[f as usize].path.to_string_lossy().to_string()),
+            _ => (None, self.root.display().to_string()),
         };
         h_flex()
             .h(px(30.))
@@ -634,6 +655,7 @@ impl KitApp {
             .border_color(theme.border)
             .text_sm()
             .text_color(theme.muted_foreground)
+            .children(icon.map(|i| icons::icon(i, cx)))
             .child(path)
     }
 
@@ -665,7 +687,7 @@ fn decl_row(index: &Index, id: DeclId) -> ResultRow {
     let container = d.container.map(|c| format!("{} · ", index.decl(c).name)).unwrap_or_default();
     ResultRow {
         loc: Loc { file: d.file, line: d.line, col: d.col },
-        badge: palette::badge(d.kind),
+        badge: Badge::Icon(icons::decl_icon(d.kind, index.files[d.file as usize].lang)),
         title: d.name.to_string().into(),
         detail: format!("{container}{}:{}", palette::short_path(&path), d.line + 1).into(),
     }
@@ -729,6 +751,7 @@ impl Render for KitApp {
             .on_action(cx.listener(Self::go_to_class))
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::go_to_symbol))
+            .on_action(cx.listener(Self::recent_files))
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::go_to_implementation))
             .on_action(cx.listener(Self::find_usages))

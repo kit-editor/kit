@@ -2,6 +2,7 @@
 
 mod app;
 mod definitions;
+mod icons;
 mod palette;
 mod tree;
 
@@ -16,6 +17,7 @@ actions!(
         GoToClass,
         GoToFile,
         GoToSymbol,
+        RecentFiles,
         GoToDefinition,
         GoToImplementation,
         FindUsages,
@@ -33,6 +35,8 @@ fn bind_keys(cx: &mut App) {
         ("cmd-shift-o", "file"),
         ("cmd-shift-n", "file"),
         ("cmd-alt-o", "symbol"),
+        ("cmd-e", "recent"),
+        ("cmd-shift-e", "recent"),
         ("cmd-b", "def"),
         ("cmd-alt-b", "impl"),
         ("alt-f7", "usages"),
@@ -50,6 +54,7 @@ fn bind_keys(cx: &mut App) {
                 "class" => KeyBinding::new(key, GoToClass, ctx),
                 "file" => KeyBinding::new(key, GoToFile, ctx),
                 "symbol" => KeyBinding::new(key, GoToSymbol, ctx),
+                "recent" => KeyBinding::new(key, RecentFiles, ctx),
                 "def" => KeyBinding::new(key, GoToDefinition, ctx),
                 "impl" => KeyBinding::new(key, GoToImplementation, ctx),
                 "usages" => KeyBinding::new(key, FindUsages, ctx),

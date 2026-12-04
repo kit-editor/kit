@@ -46,13 +46,16 @@ Zonder map (bv. vanuit Finder of het Dock) vraagt Kit welke map het moet openen.
 | ⌘O / ⌘N | ga naar class |
 | ⌘⇧O / ⌘⇧N | ga naar bestand |
 | ⌥⌘O | ga naar symbool |
+| ⌘E / ⌘⇧E | recente bestanden |
 | ⌘-klik / ⌘B | ga naar definitie (op een declaratie: usages) |
 | ⌥⌘B | implementaties / overrides |
 | ⌥F7 | find usages |
 | ⌘[ / ⌘] (of ⌥⌘← / ⌥⌘→) | terug / vooruit |
 | esc | resultatenpaneel sluiten |
 
-`KIT_DEBUG=1` logt navigatie naar stderr.
+`KIT_DEBUG=1` logt navigatie naar stderr; `KIT_OPEN=pad:regel` opent na het indexeren meteen een bestand.
+
+Iconen: JetBrains IntelliJ "New UI"-iconen (Apache-2.0), vastgepind op één intellij-community-commit via `scripts/fetch_icons.sh`.
 
 ## Probe uitproberen
 
