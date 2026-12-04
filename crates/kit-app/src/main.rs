@@ -7,14 +7,16 @@ mod icons;
 mod launch;
 mod palette;
 mod project;
+mod recent_files;
 mod settings;
 mod themes;
 mod tree;
+mod workspace_order;
 
 use gpui_kit::*;
 
 // Lucide icons beyond GPUI Kit's default 101, embedded on top of its `Assets`.
-gpui_kit::assets::icon_assets!(ExtraIcons, [FolderTree, Clock, SunMoon, Keyboard, Settings, FolderGit2, FolderPlus, Folder, Minus, Plus, Search, ArrowLeft, X]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [GripVertical, Code, GitPullRequest, GitCommitHorizontal, SunMoon, Keyboard, Settings, FolderGit2, FolderPlus, Folder, Minus, Plus, Search, ArrowLeft, X]);
 
 struct AppAssets;
 
@@ -97,9 +99,7 @@ fn bind_keys(cx: &mut App) {
         }
     }
     bindings.push(KeyBinding::new("escape", ClosePanel, Some("KitApp")));
-    // IntelliJ tool windows: ⌘1 project, ⌘3 find.
     for ctx in [None, Some("Input")] {
-        bindings.push(KeyBinding::new("cmd-1", ToggleSidebar, ctx));
         bindings.push(KeyBinding::new("cmd-3", ToggleResults, ctx));
         bindings.push(KeyBinding::new("cmd-,", OpenSettings, ctx));
         // IntelliJ (macOS) editor tabs.
@@ -109,6 +109,21 @@ fn bind_keys(cx: &mut App) {
         bindings.push(KeyBinding::new("ctrl-right", NextTab, ctx));
         bindings.push(KeyBinding::new("ctrl-left", PrevTab, ctx));
     }
+    cx.bind_keys(bindings);
+}
+
+/// Replace just the sidebar bindings, retaining component and editor shortcuts in order.
+fn bind_sidebar(key: &str, cx: &mut App) {
+    let mut bindings: Vec<_> = cx.key_bindings().borrow().bindings()
+        .filter(|b| !b.action().as_any().is::<ToggleSidebar>()).cloned().collect();
+    for context in [None, Some("Input")] {
+        let predicate = context.map(|c| KeyBindingContextPredicate::parse(c).unwrap().into());
+        let binding = KeyBinding::load(key, Box::new(ToggleSidebar), predicate, false, None, cx)
+            .ok().filter(|b| b.keystrokes().len() == 1 && b.keystrokes()[0].modifiers().modified())
+            .unwrap_or_else(|| KeyBinding::new("cmd-s", ToggleSidebar, context));
+        bindings.push(binding);
+    }
+    cx.clear_key_bindings();
     cx.bind_keys(bindings);
 }
 
@@ -159,6 +174,7 @@ fn main() {
             gpui_kit::init(cx);
             themes::Catalog::reload(cx);
             bind_keys(cx);
+            bind_sidebar(&settings::Settings::load().sidebar_shortcut, cx);
             cx.set_global(Projects::default());
             cx.on_window_closed(|cx, closed| {
                 cx.global_mut::<Projects>().0.retain(|(_, _, w)| w.window_id() != closed);
@@ -184,6 +200,8 @@ fn main() {
             cx.activate(true);
             if !req.is_empty() {
                 open_request(req.clone(), cx);
+            } else if let Some(project) = settings::Settings::load().startup_project() {
+                open_project(project, cx);
             } else {
                 let picked = cx.prompt_for_paths(PathPromptOptions {
                     files: false,
@@ -234,7 +252,7 @@ fn open_request(req: launch::Request, cx: &mut App) {
 
 /// Bring up `project`'s window, opening it if needed.
 pub fn open_project(project: project::Project, cx: &mut App) {
-    let open = cx.global::<Projects>().0.iter().find(|(p, app, _)| p.same_files(&project) && app.upgrade().is_some()).map(|(_, _, w)| *w);
+    let open = cx.global::<Projects>().0.iter().find(|(p, app, _)| p == &project && app.upgrade().is_some()).map(|(_, _, w)| *w);
     match open {
         Some(window) => _ = window.update(cx, |_, window, _| window.activate_window()),
         None => open_main_window(project, launch::Request::default(), cx),

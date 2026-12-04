@@ -1,4 +1,4 @@
-//! The left rail and the full-window settings page (Codex style).
+//! Sidebar navigation and the full-window settings page.
 
 use super::*;
 use crate::settings::{ColorMode, FONT_SIZES};
@@ -13,8 +13,6 @@ pub enum SettingsPage {
     Shortcuts,
 }
 
-pub const RAIL_W: Pixels = px(52.);
-const NAV_W: Pixels = px(232.);
 const CONTENT_MAX_W: Pixels = px(728.);
 
 const SHORTCUTS: &[(&str, &str)] = &[
@@ -28,7 +26,6 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Terug / vooruit", "⌘[  ·  ⌘]  ·  muisknoppen"),
     ("Tab sluiten", "⌘W  ·  middelklik"),
     ("Volgende / vorige tab", "⌘⇧]  ·  ⌘⇧["),
-    ("Zijbalk", "⌘1"),
     ("Resultatenpaneel", "⌘3"),
     ("Instellingen", "⌘,"),
     ("Paneel of instellingen sluiten", "esc"),
@@ -42,130 +39,115 @@ impl KitApp {
     /// Opening re-reads the themes folder, so hand-edited or dropped-in themes show up.
     fn show_settings(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if open && !self.settings_open {
+            self.sidebar_open = true;
+            self.replace_settings(Settings::load(), cx);
             crate::themes::Catalog::reload(cx);
             self.appearance.notice = None;
             self.settings.apply(window, cx);
             self.appearance.sync(&self.settings, window, cx);
         }
+        self.shortcut_recorder = None;
+        self.shortcut_notice = None;
         self.settings_open = open;
         cx.notify();
     }
 
     pub(super) fn update_settings(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut crate::settings::Settings)) {
         // Start from the file: another window may have saved since this one loaded it.
-        self.settings = crate::settings::Settings::load();
-        f(&mut self.settings);
-        self.settings.save();
+        let mut settings = Settings::load();
+        f(&mut settings);
+        settings.save();
+        self.replace_settings(settings, cx);
         self.settings.apply(window, cx);
         self.appearance.sync(&self.settings, window, cx);
         cx.notify();
     }
 
-    /// Narrow icon rail on the far left; the gear at the bottom opens settings.
-    pub(super) fn render_rail(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let files_on = self.sidebar_open && !self.settings_open;
-        let settings_on = self.settings_open;
-        let theme = cx.theme();
-        let rail_button = |id: &'static str, icon: Lucide, on: bool| {
-            Button::new(id).ghost().icon(Icon::new(icon)).selected(on)
-        };
-        // The top strip under the traffic lights has no divider: the toolbar line runs across
-        // it, and the rail's own border starts below.
-        let strip = self
-            .drag_region("rail-bar")
-            .h(TOOLBAR_H)
-            .w_full()
+    pub(super) fn replace_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        let before = self.settings.workspace_index(&self.project).map(|i| &self.settings.workspaces[i]);
+        let after = settings.workspace_index(&self.project).map(|i| &settings.workspaces[i]);
+        let regroup = before.is_some() != after.is_some();
+        let changed = before != after || self.settings.folder_rules(&self.project) != settings.folder_rules(&self.project);
+        self.settings = settings;
+        if regroup { self.rebuild_tree(cx); } else if changed { self.refresh_visible_tree(cx); }
+        cx.notify();
+    }
+
+    pub(super) fn sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        h_flex()
             .flex_none()
-            .when(!self.settings_open, |d| d.border_b_1().border_color(theme.border));
-        let rail = v_flex()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .items_center()
-            .pt_2()
-            .border_r_1()
-            .border_color(theme.border)
+            .px_3()
+            .py_2()
+            .gap_1()
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        rail_button("rail-files", Lucide::FolderTree, files_on)
-                            .tooltip_with_action("Bestanden", &ToggleSidebar, None)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.settings_open {
-                                    this.settings_open = false;
-                                    this.sidebar_open = true;
-                                } else {
-                                    this.sidebar_open = !this.sidebar_open;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        rail_button("rail-search", Lucide::Search, false)
-                            .tooltip_with_action("Ga naar class", &GoToClass, None)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.settings_open = false;
-                                this.open_palette(Mode::Class, window, cx);
-                            })),
-                    )
-                    .child(
-                        rail_button("rail-recent", Lucide::Clock, false)
-                            .tooltip_with_action("Recente bestanden", &RecentFiles, None)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.settings_open = false;
-                                this.open_palette(Mode::Recent, window, cx);
-                            })),
-                    ),
+                Button::new("sidebar-code")
+                    .ghost()
+                    .icon(Icon::new(Lucide::Code))
+                    .selected(!self.settings_open && !self.version_control)
+                    .tooltip("Code")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.version_control = false;
+                        this.show_settings(false, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("sidebar-git")
+                    .ghost()
+                    .icon(Icon::new(Lucide::GitPullRequest))
+                    .selected(!self.settings_open && self.version_control)
+                    .tooltip("Versiebeheer")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.version_control = true;
+                        this.show_settings(false, window, cx);
+                    })),
             )
             .child(div().flex_1())
             .child(
-                div().pb_3().child(
-                    rail_button("rail-settings", Lucide::Settings, settings_on)
-                        .tooltip_with_action("Instellingen", &OpenSettings, None)
-                        .on_click(cx.listener(|this, _, window, cx| this.show_settings(!this.settings_open, window, cx))),
-                ),
-            );
-        v_flex()
-            .w(RAIL_W)
-            .flex_none()
-            .h_full()
-            .relative()
-            .overflow_hidden()
-            .bg(theme.sidebar)
-            .children(crate::backdrop::glass(point(px(0.), px(0.)), window, cx))
-            .child(strip)
-            .child(rail)
+                Button::new("sidebar-settings")
+                    .ghost()
+                    .icon(Icon::new(Lucide::Settings))
+                    .selected(self.settings_open)
+                    .tooltip_with_action("Instellingen", &OpenSettings, None)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_settings(true, window, cx))),
+            )
+    }
+
+    pub(super) fn render_version_control(&self, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let section = |name| div().mt_5().mb_1().font_weight(FontWeight::SEMIBOLD).child(name);
+        let file = |name, status, color| h_flex().gap_2().py_1()
+            .child(Icon::new(Lucide::Code).small().text_color(theme.muted_foreground))
+            .child(div().flex_1().truncate().child(name))
+            .child(div().text_xs().text_color(color).child(status));
+        v_flex().px_3().text_sm()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Versiebeheer"))
+            .child(div().text_xs().text_color(theme.muted_foreground).child("Voorbeeld met fictieve Git-gegevens"))
+            .child(section("Wijzigingen"))
+            .child(file("Settings.kt", "M", theme.warning))
+            .child(file("SettingsTest.kt", "A", theme.success))
+            .child(section("Geschiedenis"))
+            .child(h_flex().gap_2()
+                .child(Icon::new(Lucide::GitCommitHorizontal).small().text_color(theme.primary))
+                .child(div().truncate().child("Voeg instellingen toe")))
     }
 
     pub(super) fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let nav = self.render_settings_nav(window, cx);
+        let nav = (!self.sidebar_open).then(|| self.render_nav_buttons(false, window, cx));
         let page = match self.settings_page {
             SettingsPage::Appearance => self.render_appearance(cx).into_any_element(),
             SettingsPage::Projects => self.render_projects(cx).into_any_element(),
             SettingsPage::Shortcuts => self.render_shortcuts(cx).into_any_element(),
         };
         let theme = cx.theme();
-        h_flex()
+        v_flex()
             .size_full()
-            .child(nav)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .h_full()
-                    .bg(theme.background)
-                    .child(self.drag_region("settings-bar").h(TOOLBAR_H).w_full().flex_none())
-                    .child(
-                        div()
-                            .id("settings-scroll")
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .child(div().w_full().flex().justify_center().px_8().pb_16().child(div().w_full().max_w(CONTENT_MAX_W).child(page))),
-                    ),
-            )
+            .bg(theme.background)
+            .child(self.drag_region("settings-bar").h(TOOLBAR_H).w_full().flex_none().flex().items_center().children(nav))
+            .child(div().id("settings-scroll").flex_1().overflow_y_scroll()
+                .child(div().w_full().flex().justify_center().px_8().pb_16().child(div().w_full().max_w(CONTENT_MAX_W).child(page))))
     }
 
-    fn render_settings_nav(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_settings_nav(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let page = self.settings_page;
         let item = |id: &'static str, icon: Lucide, label: &'static str, target: SettingsPage, cx: &mut Context<Self>| {
             let selected = page == target;
@@ -183,6 +165,8 @@ impl KitApp {
                 .child(Icon::new(icon).small().text_color(theme.muted_foreground))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.shortcut_recorder = None;
+                    this.shortcut_notice = None;
                     this.settings_page = target;
                     cx.notify();
                 }))
@@ -192,15 +176,11 @@ impl KitApp {
         let shortcuts = item("nav-shortcuts", Lucide::Keyboard, "Sneltoetsen", SettingsPage::Shortcuts, cx);
         let theme = cx.theme();
         v_flex()
-            .w(NAV_W)
-            .flex_none()
-            .h_full()
+            .size_full()
             .relative()
             .overflow_hidden()
             .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.border)
-            .children(crate::backdrop::glass(point(RAIL_W, px(0.)), window, cx))
+            .children(crate::backdrop::glass(point(px(0.), px(0.)), window, cx))
             .child(self.drag_region("settings-nav-bar").h(TOOLBAR_H).w_full().flex_none())
             .child(div().px_4().pb_3().text_lg().font_weight(FontWeight::SEMIBOLD).child("Instellingen"))
             .child(
@@ -213,27 +193,7 @@ impl KitApp {
                     .child(shortcuts),
             )
             .child(div().flex_1())
-            .child(
-                div().p_2().child(
-                    h_flex()
-                        .id("settings-back")
-                        .h(px(30.))
-                        .px_2()
-                        .gap_2()
-                        .rounded(theme.radius)
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.list_hover))
-                        .child(Icon::new(Lucide::ArrowLeft).small())
-                        .child(div().flex_1().child("Terug naar code"))
-                        .child(div().text_xs().child("esc"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings_open = false;
-                            cx.notify();
-                        })),
-                ),
-            )
+            .child(self.sidebar_footer(cx))
     }
 
     pub(super) fn page_header(title: &'static str, subtitle: &'static str, cx: &App) -> impl IntoElement + use<> {
@@ -336,7 +296,13 @@ impl KitApp {
                             .child("Standaard herstellen")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 // Per-theme tweaks have their own reset links; keep them.
-                                this.update_settings(window, cx, |s| *s = crate::settings::Settings { tweaks: std::mem::take(&mut s.tweaks), ..Default::default() })
+                                this.update_settings(window, cx, |s| {
+                                    let defaults = Settings::default();
+                                    s.color_mode = defaults.color_mode;
+                                    s.code_font_size = defaults.code_font_size;
+                                    s.light_theme = None;
+                                    s.dark_theme = None;
+                                })
                             })),
                     ),
             )
@@ -393,9 +359,64 @@ impl KitApp {
             .child(div().text_xs().text_color(if selected { theme.foreground } else { theme.muted_foreground }).child(label))
     }
 
+    fn record_sidebar_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shortcut_notice = None;
+        if self.shortcut_recorder.take().is_none() {
+            let owner = cx.weak_entity();
+            let id = window.window_handle().window_id();
+            self.shortcut_recorder = Some(cx.intercept_keystrokes(move |event, window, cx| {
+                if window.window_handle().window_id() != id {
+                    return;
+                }
+                _ = owner.update(cx, |this, cx| {
+                    if !this.settings_open || this.settings_page != SettingsPage::Shortcuts {
+                        this.shortcut_recorder = None;
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let key = &event.keystroke;
+                    if key.is_modifier_key() {
+                        return;
+                    }
+                    if key.key == "escape" {
+                        this.shortcut_recorder = None;
+                        this.shortcut_notice = None;
+                    } else if !(key.modifiers.platform || key.modifiers.control || key.modifiers.alt) {
+                        this.shortcut_notice = Some("Gebruik ⌘, ⌃ of ⌥ in je combinatie.");
+                    } else if cx.key_bindings().borrow().all_bindings_for_input(std::slice::from_ref(key))
+                        .iter().any(|b| !b.action().as_any().is::<ToggleSidebar>())
+                        && !key.should_match(&KeybindingKeystroke::from_keystroke(Keystroke::parse("cmd-s").unwrap()))
+                    {
+                        this.shortcut_notice = Some("Deze combinatie is al in gebruik.");
+                    } else {
+                        let binding = key.unparse(cx.platform_info().os);
+                        this.shortcut_recorder = None;
+                        this.shortcut_notice = None;
+                        crate::bind_sidebar(&binding, cx);
+                        this.update_settings(window, cx, |s| s.sidebar_shortcut = binding);
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
     fn render_shortcuts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let mut list = v_flex();
+        let recording = self.shortcut_recorder.is_some();
+        let label = if recording {
+            "Druk een combinatie…".to_string()
+        } else {
+            cx.key_bindings().borrow().bindings().rev()
+                .find(|b| b.action().as_any().is::<ToggleSidebar>())
+                .map(|b| b.keystrokes()[0].display(cx.platform_info().os).to_string())
+                .unwrap_or_default()
+        };
+        let change = Button::new("sidebar-shortcut").small().outline().label(label)
+            .on_click(cx.listener(|this, _, window, cx| this.record_sidebar_shortcut(window, cx)));
+        let note = self.shortcut_notice.unwrap_or(if recording { "Esc om te annuleren" } else { "Klik om de combinatie te wijzigen" });
+        let mut list = v_flex().child(Self::row("Zijbalk", note, change, cx));
         for (label, keys) in SHORTCUTS {
             list = list.child(Self::row(
                 label,
@@ -412,7 +433,7 @@ impl KitApp {
             ));
         }
         v_flex()
-            .child(Self::page_header("Sneltoetsen", "IntelliJ-toetsen (macOS); aanpassen komt later", cx))
+            .child(Self::page_header("Sneltoetsen", "Toetscombinaties voor Kit op macOS", cx))
             .child(list)
     }
 }

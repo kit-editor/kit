@@ -3784,6 +3784,7 @@ name = "kit-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "globset",
  "gpui-kit",
  "image",
  "kit-index",

@@ -38,6 +38,6 @@ Linked git-worktrees (een `.git`-*bestand*) worden nooit in de index van een and
 
 **Kit**, te lezen als **K**otlin · **i**ndex · **T**ypeScript, met een knipoog naar de pratende auto uit de jaren 80.
 Logo: een K opgebouwd uit horizontale lichtsegmenten (coderegels / LED's) in de Kotlin-gradient (paars → magenta → oranje), een rode scanner-lightbar en een synthwave-raster (`assets/logo.svg`, woordmerk `assets/wordmark.svg`).
-Bewust níet gebruikt: de naam KITT, de auto, het Knight Rider-lettertype of -logo, en het Kotlin-logo zelf (alleen de kleuren).
+Het macOS-appicoon toont KITT frontaal voor de lichtgevende K uit het logo (`assets/app-icon.png`).
 Bekend nadeel: verwarring met de UI-library "GPUI Kit".
 Verworpen concepten: `assets/concepts/`. Werknaam "Valk": `assets/archive/`.

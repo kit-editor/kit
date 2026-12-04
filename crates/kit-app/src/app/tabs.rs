@@ -122,6 +122,7 @@ impl KitApp {
         self.recent.push(file);
         self.tab_scroll.scroll_to_item(ix);
         if let Some(index) = &self.index {
+            crate::recent_files::remember(&index.abs_path(file));
             let id: SharedString = index.files[file as usize].path.to_string_lossy().to_string().into();
             self.tree_state.update(cx, |t, cx| {
                 t.reveal_item(&id, ScrollStrategy::Center, cx);

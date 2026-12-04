@@ -4,22 +4,26 @@ use crate::definitions::{KitDefinitions, Shared, parse_origin};
 use crate::palette::{self, Mode};
 use crate::*;
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
-use gpui_kit::component::input::{Editor, EditorState, Point, RopeExt};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState, Point, RopeExt};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::tree::{TreeState, tree};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
+use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme, Disableable as _, IconName, InteractiveElementExt as _, Selectable as _, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use kit_index::{Conf, DeclId, FileId, Index, Target, UsageKind};
 mod appearance;
 mod projects;
+mod workspace_drag;
 mod settings_view;
 mod tabs;
 
+use crate::workspace_order::WorkspaceRow;
+use workspace_drag::{RowDrag, Surface};
 use crate::icons;
-use crate::settings::{ColorMode, Settings};
-use settings_view::{RAIL_W, SettingsPage};
+use crate::settings::{ColorMode, FolderRule, Settings};
+use settings_view::SettingsPage;
 use tabs::Tab;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -63,6 +67,9 @@ pub struct KitApp {
     active: Option<usize>,
     tab_scroll: ScrollHandle,
     tree_state: Entity<TreeState>,
+    _group_expansion: Subscription,
+    tree_items: Vec<TreeItem>,
+    repo_rows: Rc<HashMap<SharedString, PathBuf>>,
     tree_icons: Rc<HashMap<SharedString, &'static str>>,
     tree_files: Rc<HashMap<SharedString, FileId>>,
     palette: Entity<CommandState>,
@@ -75,6 +82,10 @@ pub struct KitApp {
     results: Option<Results>,
     results_open: bool,
     sidebar_open: bool,
+    sidebar_split: Entity<ResizableState>,
+    version_control: bool,
+    shortcut_recorder: Option<Subscription>,
+    shortcut_notice: Option<&'static str>,
     /// Left mouse went down on an empty toolbar spot: the next drag moves the window.
     drag_pending: Rc<Cell<bool>>,
     settings: Settings,
@@ -82,6 +93,9 @@ pub struct KitApp {
     settings_page: SettingsPage,
     appearance: appearance::AppearanceControls,
     workspace_draft: Option<projects::Draft>,
+    folder_pattern_input: Entity<InputState>,
+    folder_pattern_error: Option<&'static str>,
+    _folder_pattern_events: Subscription,
     _appearance: Subscription,
     /// Short-lived message at the bottom of the code view.
     toast: Option<SharedString>,
@@ -120,6 +134,33 @@ impl KitApp {
 
         let appearance_controls = appearance::AppearanceControls::new(window, cx);
         let tree_state = cx.new(|cx| TreeState::new(cx));
+        let group_expansion = cx.subscribe(&tree_state, |this: &mut Self, _, event: &TreeEvent, _| {
+            let (id, collapsed) = match event {
+                TreeEvent::Collapsed(id) => (id, true),
+                TreeEvent::Expanded(id) => (id, false),
+            };
+            let Some(name) = id.strip_prefix(crate::tree::GROUP_PREFIX) else { return };
+            let mut latest = Settings::load();
+            let Some(i) = latest.workspace_index(&this.project) else { return };
+            let Some(group) = latest.workspaces[i].groups.iter_mut().find(|g| g.name == name) else { return };
+            group.collapsed = collapsed;
+            latest.save();
+            if let Some(i) = this.settings.workspace_index(&this.project)
+                && let Some(group) = this.settings.workspaces[i].groups.iter_mut().find(|g| g.name == name) {
+                group.collapsed = collapsed;
+            }
+        });
+        let folder_pattern_input = cx.new(|cx| InputState::new(window, cx).placeholder("**/build"));
+        let folder_pattern_events = cx.subscribe_in(&folder_pattern_input, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::PressEnter { .. } => this.add_folder_pattern(window, cx),
+                InputEvent::Change => {
+                    this.folder_pattern_error = None;
+                    cx.notify();
+                }
+                _ => {}
+            }
+        });
         let palette = cx.new(|cx| CommandState::new(window, cx));
 
         let (build_root, members) = (project.root.clone(), project.members.clone());
@@ -142,6 +183,9 @@ impl KitApp {
             active: None,
             tab_scroll: ScrollHandle::new(),
             tree_state,
+            _group_expansion: group_expansion,
+            tree_items: Vec::new(),
+            repo_rows: Rc::default(),
             tree_icons: Rc::default(),
             tree_files: Rc::default(),
             palette,
@@ -154,6 +198,10 @@ impl KitApp {
             results: None,
             results_open: false,
             sidebar_open: true,
+            sidebar_split: cx.new(|_| ResizableState::default()),
+            version_control: false,
+            shortcut_recorder: None,
+            shortcut_notice: None,
             drag_pending: Rc::default(),
             settings,
             // Development aid: KIT_PAGE=settings|shortcuts starts on that settings page.
@@ -165,6 +213,9 @@ impl KitApp {
             },
             appearance: appearance_controls,
             workspace_draft: None,
+            folder_pattern_input,
+            folder_pattern_error: None,
+            _folder_pattern_events: folder_pattern_events,
             _appearance: appearance,
             toast: None,
             _toast_task: Task::ready(()),
@@ -181,11 +232,12 @@ impl KitApp {
         match built {
             Ok((index, took)) => {
                 let index = Arc::new(index);
-                let tree = crate::tree::build(&index);
-                self.tree_icons = Rc::new(tree.icons);
-                self.tree_files = Rc::new(tree.files);
-                self.tree_state.update(cx, |t, cx| t.set_items(tree.items, cx));
-                self.index = Some(index);
+                self.index = Some(index.clone());
+                self.rebuild_tree(cx);
+                self.recent = crate::recent_files::load().iter().filter_map(|path| {
+                    let relative = path.strip_prefix(&index.root).ok()?.to_str()?;
+                    self.tree_files.get(relative).copied()
+                }).collect();
                 self.index_time = took;
                 // Development aid: KIT_OPEN=path:line[,path:line…] opens files right after indexing.
                 for spec in std::env::var("KIT_OPEN").unwrap_or_default().split(',') {
@@ -510,7 +562,7 @@ impl KitApp {
             return;
         };
         self.palette_mode = mode;
-        self.palette_entries = palette::search(&index, mode, "", &self.recent);
+        self.palette_entries = palette::search(&index, mode, "", &self.recent, self.current());
         self.palette.update(cx, |p, cx| p.set_query("", window, cx));
         cx.notify();
         if self.palette_open {
@@ -570,7 +622,7 @@ impl KitApp {
 
     fn on_palette_query(&mut self, q: &str, cx: &mut Context<Self>) {
         if let Some(index) = self.index.clone() {
-            self.palette_entries = palette::search(&index, self.palette_mode, q, &self.recent);
+            self.palette_entries = palette::search(&index, self.palette_mode, q, &self.recent, self.current());
             cx.notify();
         }
     }
@@ -587,29 +639,90 @@ impl KitApp {
 
     // ── rendering ─────────────────────────────────────────────────────────────
 
+    fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = &self.index else { return };
+        let saved = self.settings.workspace_index(&self.project).map(|i| &self.settings.workspaces[i]);
+        let members = if saved.is_some() { self.project.members.as_slice() } else { &[] };
+        self.repo_rows = Rc::new(saved.map(|ws| crate::tree::repository_ids(&index.root, ws)).unwrap_or_default());
+        let tree = crate::tree::build(index, members);
+        self.tree_icons = Rc::new(tree.icons);
+        self.tree_files = Rc::new(tree.files);
+        self.tree_items = tree.items;
+        self.refresh_visible_tree(cx);
+    }
+
+    fn refresh_visible_tree(&self, cx: &mut Context<Self>) {
+        let items = crate::tree::visible_items(&self.tree_items, self.settings.folder_rules(&self.project));
+        let items = match self.settings.workspace_index(&self.project) {
+            Some(i) => crate::tree::group_repositories(items, &self.repo_rows, &self.settings.workspaces[i]),
+            None => items,
+        };
+        self.tree_state.update(cx, |tree, cx| {
+            let selected = tree.selected_item().map(|item| item.id.clone());
+            tree.set_items(items, cx);
+            if let Some(ix) = selected.and_then(|id| tree.index_of(&id)) {
+                tree.set_selected_index(Some(ix), cx);
+            }
+        });
+    }
+
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
+        let menu_view = view.downgrade();
+        let folder_rows = self.tree_icons.clone();
+        let repo_rows = self.repo_rows.clone();
         let tree_icons = self.tree_icons.clone();
         let tree_files = self.tree_files.clone();
         tree(&self.tree_state, move |ix, entry, _selected, _window, cx| {
-            let item = entry.item().clone();
-            let icon = icons::icon(tree_icons.get(&item.id).copied().unwrap_or(if entry.is_folder() { "folder" } else { "unknown" }), cx);
+            let item = entry.item();
+            let file = tree_files.get(&item.id).copied();
+            let group = item.id.starts_with(crate::tree::GROUP_PREFIX);
+            let icon = if group {
+                let chevron = if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight };
+                gpui_kit::component::Icon::new(chevron).small().text_color(cx.theme().muted_foreground).into_any_element()
+            } else {
+                icons::icon(tree_icons.get(&item.id).copied().unwrap_or("folder"), cx)
+            };
+            let row = item.id.strip_prefix(crate::tree::GROUP_PREFIX).map(|name| WorkspaceRow::Group(name.into()))
+                .or_else(|| repo_rows.get(&item.id).cloned().map(WorkspaceRow::Repo));
             let view = view.clone();
-            let tree_files = tree_files.clone();
             ListItem::new(ix)
+                .when_some(row, |el, row| {
+                    let drag = RowDrag::new(view.downgrade(), Surface::Sidebar, row, item.label.clone());
+                    let el = drag.source(el);
+                    drag.target(el, entry.depth() > 0)
+                })
                 .w_full()
                 .rounded(cx.theme().radius)
                 .py_0p5()
                 .px_2()
                 .pl(px(14.) * entry.depth() + px(8.))
-                .child(h_flex().gap_2().overflow_hidden().child(icon).child(div().truncate().child(item.label.clone())))
+                .child(h_flex().gap_2().overflow_hidden().when(group, |row| row.font_weight(FontWeight::SEMIBOLD))
+                    .child(icon).child(div().truncate().child(item.label.clone())))
                 .on_click(move |_, window, cx| {
-                    if item.is_folder() {
-                        return;
-                    }
-                    let Some(&file) = tree_files.get(&item.id) else { return };
+                    let Some(file) = file else { return };
                     view.update(cx, |this, cx| this.jump(Loc { file, line: 0, col: 0 }, window, cx));
                 })
+        })
+        .context_menu(move |_, entry, menu, window, cx| {
+            let Some(dir) = entry.item().id.strip_prefix("dir:").filter(|p| !p.is_empty()) else { return menu; };
+            let path = Path::new(dir);
+            let owner = menu_view.clone();
+            let hide = move |label: String, path: &Path| {
+                let owner = owner.clone();
+                let rule = FolderRule::Folder(path.to_string_lossy().into_owned());
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    _ = owner.update(cx, |this, cx| this.add_folder_rule(rule.clone(), window, cx));
+                })
+            };
+            let menu = menu.item(hide("Verbergen".into(), path));
+            let compact_parents: Vec<_> = path.ancestors().skip(1)
+                .take_while(|p| !p.as_os_str().is_empty() && !folder_rows.contains_key(format!("dir:{}", p.display()).as_str()))
+                .map(Path::to_owned).collect();
+            if compact_parents.is_empty() { return menu; }
+            menu.submenu("Bovenliggende map verbergen", window, cx, move |menu, _, _| {
+                compact_parents.iter().fold(menu, |m, path| m.item(hide(path.to_string_lossy().into_owned(), path)))
+            })
         })
         .text_sm()
         .px_1()
@@ -715,7 +828,7 @@ impl KitApp {
     /// Sidebar toggle right of the traffic lights, then back / forward. `spread` (in the
     /// sidebar) pushes back / forward to its right edge, like Codex.
     fn render_nav_buttons(&self, spread: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let lights = if window.is_fullscreen() { px(6.) } else { TRAFFIC_LIGHTS_W - RAIL_W };
+        let lights = if window.is_fullscreen() { px(6.) } else { TRAFFIC_LIGHTS_W };
         h_flex()
             .when(spread, |d| d.flex_1().pr_2())
             .when(!spread, |d| d.flex_none())
@@ -753,37 +866,19 @@ impl KitApp {
             )
     }
 
-    /// Top of the sidebar: room for the traffic lights, the nav buttons, then a search row.
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let nav = self.render_nav_buttons(true, window, cx);
-        let tree = self.render_tree(cx);
+        let contents = if self.version_control { self.render_version_control(cx).into_any_element() } else { self.render_tree(cx).into_any_element() };
         let theme = cx.theme();
         v_flex()
             .size_full()
             .relative()
             .overflow_hidden()
             .bg(theme.sidebar)
-            .children(crate::backdrop::glass(point(RAIL_W, px(0.)), window, cx))
-            .child(self.drag_region("sidebar-bar").h(TOOLBAR_H).flex_none().flex().items_center().border_b_1().border_color(theme.border).child(nav))
-            .child(
-                div().px_2().py_2().flex_none().child(
-                    h_flex()
-                        .id("sidebar-search")
-                        .h(px(30.))
-                        .px_2()
-                        .gap_2()
-                        .rounded(theme.radius)
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.list_hover))
-                        .on_click(cx.listener(|this, _, window, cx| this.open_palette(Mode::Class, window, cx)))
-                        .child(gpui_kit::component::Icon::new(IconName::Search).small())
-                        .child(div().flex_1().child("Zoeken"))
-                        .child(div().text_xs().child("⌘O")),
-                ),
-            )
-            .child(div().flex_1().min_h_0().child(tree))
+            .children(crate::backdrop::glass(point(px(0.), px(0.)), window, cx))
+            .child(self.drag_region("sidebar-bar").h(TOOLBAR_H).flex_none().flex().items_center().child(nav))
+            .child(div().flex_1().min_h_0().child(contents))
+            .child(self.sidebar_footer(cx))
     }
 
     /// Main toolbar: breadcrumb (project / repo / module / file) and panel toggles.
@@ -1016,10 +1111,9 @@ const TRAFFIC_LIGHTS_W: Pixels = px(90.);
 
 impl Render for KitApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rail = self.render_rail(window, cx);
-        let settings = self.settings_open.then(|| self.render_settings(window, cx));
+
         let toolbar = self.render_toolbar(window, cx);
-        let sidebar = self.sidebar_open.then(|| self.render_sidebar(window, cx));
+
         let results = self.render_results(cx);
         let crumbs = self.render_breadcrumbs(cx);
         let toast = self.render_toast(cx);
@@ -1037,7 +1131,6 @@ impl Render for KitApp {
             }
             None => self.render_empty(cx).into_any_element(),
         };
-        let theme = cx.theme();
         let code = v_flex()
             .size_full()
             .child(toolbar)
@@ -1045,17 +1138,19 @@ impl Render for KitApp {
             .children(crumbs)
             .children(results);
 
-        let main = match (settings, sidebar) {
-            (Some(settings), _) => settings.into_any_element(),
-            (None, sidebar) => match sidebar {
-            Some(sidebar) => h_resizable("kit-main")
+        let content = if self.settings_open { self.render_settings(window, cx).into_any_element() } else { code.into_any_element() };
+        let main = if self.sidebar_open {
+            let sidebar = if self.settings_open { self.render_settings_nav(window, cx).into_any_element() } else { self.render_sidebar(window, cx).into_any_element() };
+            h_resizable("kit-main")
+                .with_state(&self.sidebar_split)
                 .child(resizable_panel().size(px(300.)).size_range(px(180.)..px(600.)).child(sidebar))
-                .child(code.into_any_element())
-                .into_any_element(),
-            None => code.into_any_element(),
-            },
+                .child(content)
+                .into_any_element()
+        } else {
+            content
         };
 
+        let theme = cx.theme();
         v_flex()
             .id("kit")
             .key_context("KitApp")
@@ -1094,6 +1189,6 @@ impl Render for KitApp {
             .on_action(cx.listener(Self::prev_tab))
             .relative()
             .children(crate::backdrop::scene(cx))
-            .child(h_flex().flex_1().min_h_0().child(rail).child(div().flex_1().min_w_0().h_full().child(main)))
+            .child(div().relative().flex_1().min_h_0().child(main))
     }
 }
