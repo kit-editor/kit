@@ -1,19 +1,21 @@
-//! Version control: the sidebar lists what changed in one worktree of one repository
-//! (both picked from a menu), and each file opens as a diff tab, split or unified.
-//! The view has its own tabs; the code tabs stay as they were.
+//! Version control, as IntelliJ's Commit window: pick a repository and one of its
+//! worktrees; the sidebar lists what is not committed there ("Wijzigingen", staged or
+//! not, and the unversioned files apart, collapsed), the file name coloured by status.
+//! Each file opens as a diff tab against `HEAD`, split or unified. The view has its own
+//! tabs; the code tabs stay as they were.
 
 use super::*;
-use crate::git::{self, Change, Changes, Scope, Status, Worktree};
+use crate::git::{self, Change, Changes, Status, Worktree};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Icon;
 use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::menu::DropdownMenu as _;
 
 const MAX_DIFF_TABS: usize = 10;
-/// Rows the change list shows; more is not something to read file by file.
+/// Rows a group shows; more is not something to read file by file.
 const MAX_LISTED: usize = 1000;
 
-/// One repository and, per worktree, what changed in that worktree's default scope.
+/// One repository and what is not committed in each of its worktrees.
 pub struct RepoSummary {
     pub path: PathBuf,
     pub name: String,
@@ -21,16 +23,19 @@ pub struct RepoSummary {
     pub error: Option<String>,
 }
 
+/// Changed (tracked) files: what the pickers count, as IntelliJ counts "Changes".
+fn changed(c: &Result<Changes, String>) -> usize {
+    c.as_ref().map_or(0, |c| c.files.len())
+}
+
 impl RepoSummary {
     fn count(&self) -> usize {
-        self.worktrees.iter().map(|(_, c)| c.as_ref().map_or(0, |c| c.files.len())).sum()
+        self.worktrees.iter().map(|(_, c)| changed(c)).sum()
     }
 }
 
 pub struct DiffTab {
     pub worktree: Worktree,
-    pub scope: Scope,
-    pub base: Option<String>,
     pub change: Change,
     state: Entity<DiffState>,
     patch: Option<String>,
@@ -43,28 +48,44 @@ impl DiffTab {
         self.worktree.path.join(&self.change.path)
     }
 
-    fn same(&self, wt: &Path, scope: Scope, path: &str) -> bool {
-        self.worktree.path == wt && self.scope == scope && self.change.path == path
+    fn same(&self, wt: &Path, path: &str) -> bool {
+        self.worktree.path == wt && self.change.path == path
     }
 }
 
-#[derive(Default)]
 pub struct GitView {
     repos: Vec<RepoSummary>,
     loading: bool,
     loaded: bool,
     repo: Option<PathBuf>,
     worktree: Option<PathBuf>,
-    /// The user's choice for the selected worktree; `None` is its default.
-    scope: Option<Scope>,
-    /// The selected worktree's changes in the effective scope.
-    current: Option<(PathBuf, Scope, Result<Changes, String>)>,
+    changes_open: bool,
+    unversioned_open: bool,
     tabs: Vec<DiffTab>,
     active: Option<usize>,
     tab_scroll: ScrollHandle,
     _refresh: Option<Task<()>>,
-    _current: Option<Task<()>>,
     pub(super) _activation: Option<Subscription>,
+}
+
+impl Default for GitView {
+    fn default() -> Self {
+        Self {
+            repos: Vec::new(),
+            loading: false,
+            loaded: false,
+            repo: None,
+            worktree: None,
+            changes_open: true,
+            // IntelliJ keeps "Unversioned Files" folded: build output and the like.
+            unversioned_open: false,
+            tabs: Vec::new(),
+            active: None,
+            tab_scroll: ScrollHandle::new(),
+            _refresh: None,
+            _activation: None,
+        }
+    }
 }
 
 impl KitApp {
@@ -86,17 +107,17 @@ impl KitApp {
         self.git.repos.iter().find(|r| &r.path == path)
     }
 
-    fn selected_worktree(&self) -> Option<&Worktree> {
+    fn selected(&self) -> Option<&(Worktree, Result<Changes, String>)> {
         let path = self.git.worktree.as_ref()?;
-        self.selected_repo()?.worktrees.iter().map(|(w, _)| w).find(|w| &w.path == path)
+        self.selected_repo()?.worktrees.iter().find(|(w, _)| &w.path == path)
     }
 
-    fn git_scope(&self) -> Scope {
-        self.git.scope.or(self.selected_worktree().map(Scope::default_for)).unwrap_or_default()
+    fn selected_worktree(&self) -> Option<&Worktree> {
+        self.selected().map(|(w, _)| w)
     }
 
-    /// Re-read every repository (worktrees and change counts), then the selected list and
-    /// the open diffs. Runs when the view opens, the window comes back, or on request.
+    /// Re-read every repository (worktrees and their changes), then the open diffs. Runs
+    /// when the view opens, the window comes back, or on request.
     pub(super) fn git_refresh(&mut self, cx: &mut Context<Self>) {
         let repos = self.git_repos();
         self.git.loading = true;
@@ -111,9 +132,8 @@ impl KitApp {
                     this.git_pick_initial();
                     // Development aid: KIT_PAGE=git also opens the first changed file.
                     if std::env::var("KIT_PAGE").as_deref() == Ok("git")
-                        && let Some(first) = this.selected_repo().and_then(|r| r.worktrees.iter().find(|(w, _)| Some(&w.path) == this.git.worktree.as_ref())).and_then(|(_, c)| c.as_ref().ok()?.files.first().cloned())
+                        && let Some(first) = this.selected().and_then(|(_, c)| c.as_ref().ok()?.files.first().cloned())
                     {
-                        this.git_load_current(cx);
                         this.add_diff(first, cx);
                     }
                 }
@@ -122,9 +142,7 @@ impl KitApp {
                 }
                 if this.selected_worktree().is_none() {
                     this.git.worktree = this.selected_repo().and_then(|r| r.worktrees.first()).map(|(w, _)| w.path.clone());
-                    this.git.scope = None;
                 }
-                this.git_load_current(cx);
                 this.git_reload_tabs(cx);
                 cx.notify();
             });
@@ -142,69 +160,25 @@ impl KitApp {
             .or_else(|| repos.iter().find(|r| r.count() > 0))
             .or(repos.first());
         let Some(repo) = repo else { return };
-        let has = |c: &Result<Changes, String>| c.as_ref().is_ok_and(|c| !c.files.is_empty());
         let wt = repo
             .worktrees
             .first()
-            .filter(|(_, c)| has(c))
-            .or_else(|| repo.worktrees.iter().find(|(_, c)| has(c)))
+            .filter(|(_, c)| changed(c) > 0)
+            .or_else(|| repo.worktrees.iter().find(|(_, c)| changed(c) > 0))
             .or(repo.worktrees.first());
         self.git.repo = Some(repo.path.clone());
         self.git.worktree = wt.map(|(w, _)| w.path.clone());
-        self.git.scope = None;
-    }
-
-    /// The list for the selected worktree and scope: taken from the summary when that
-    /// holds it (the worktree's default scope), else read.
-    fn git_load_current(&mut self, cx: &mut Context<Self>) {
-        let Some(wt) = self.selected_worktree().cloned() else {
-            self.git.current = None;
-            return;
-        };
-        let scope = self.git_scope();
-        if scope == Scope::default_for(&wt)
-            && let Some((_, c)) = self.selected_repo().and_then(|r| r.worktrees.iter().find(|(w, _)| w.path == wt.path))
-        {
-            self.git.current = Some((wt.path.clone(), scope, c.clone()));
-            return;
-        }
-        let keep = self.git.current.as_ref().is_some_and(|(p, s, _)| *p == wt.path && *s == scope);
-        if !keep {
-            self.git.current = None;
-        }
-        self.git._current = Some(cx.spawn(async move |this, cx| {
-            let path = wt.path.clone();
-            let changes = cx.background_spawn(async move { git::changes(&wt, scope) }).await;
-            _ = this.update(cx, |this, cx| {
-                if this.git.worktree.as_ref() == Some(&path) && this.git_scope() == scope {
-                    this.git.current = Some((path, scope, changes));
-                    cx.notify();
-                }
-            });
-        }));
     }
 
     fn git_select_repo(&mut self, repo: PathBuf, cx: &mut Context<Self>) {
         self.git.repo = Some(repo);
-        let wt = self.selected_repo().and_then(|r| {
-            r.worktrees.iter().find(|(_, c)| c.as_ref().is_ok_and(|c| !c.files.is_empty())).or(r.worktrees.first())
-        });
+        let wt = self.selected_repo().and_then(|r| r.worktrees.iter().find(|(_, c)| changed(c) > 0).or(r.worktrees.first()));
         self.git.worktree = wt.map(|(w, _)| w.path.clone());
-        self.git.scope = None;
-        self.git_load_current(cx);
         cx.notify();
     }
 
     fn git_select_worktree(&mut self, wt: PathBuf, cx: &mut Context<Self>) {
         self.git.worktree = Some(wt);
-        self.git.scope = None;
-        self.git_load_current(cx);
-        cx.notify();
-    }
-
-    fn git_set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        self.git.scope = Some(scope);
-        self.git_load_current(cx);
         cx.notify();
     }
 
@@ -220,23 +194,18 @@ impl KitApp {
         }
     }
 
-    /// The tab for `change` in the selected worktree and scope, opened if needed, and
-    /// made the active one.
+    /// The tab for `change` in the selected worktree, opened if needed, and made the
+    /// active one.
     fn add_diff(&mut self, change: Change, cx: &mut Context<Self>) -> Option<usize> {
         let wt = self.selected_worktree().cloned()?;
-        let scope = self.git_scope();
-        let base = match &self.git.current {
-            Some((_, _, Ok(c))) => c.base.clone(),
-            _ => None,
-        };
-        if let Some(ix) = self.git.tabs.iter().position(|t| t.same(&wt.path, scope, &change.path)) {
+        if let Some(ix) = self.git.tabs.iter().position(|t| t.same(&wt.path, &change.path)) {
             self.git.active = Some(ix);
             return Some(ix);
         }
         let mode = self.diff_mode();
         let state = cx.new(|cx| DiffState::new(Vec::new(), cx).with_mode(mode).with_context_lines(Some(3)));
         let at = self.git.active.map_or(self.git.tabs.len(), |a| a + 1);
-        self.git.tabs.insert(at, DiffTab { worktree: wt, scope, base, change, state, patch: None, message: None, _load: Task::ready(()) });
+        self.git.tabs.insert(at, DiffTab { worktree: wt, change, state, patch: None, message: None, _load: Task::ready(()) });
         let mut at = at;
         while self.git.tabs.len() > MAX_DIFF_TABS {
             // The tab furthest from the new one goes.
@@ -254,20 +223,22 @@ impl KitApp {
 
     fn load_diff(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(tab) = self.git.tabs.get_mut(ix) else { return };
-        let (dir, base, change) = (tab.worktree.path.clone(), tab.base.clone(), tab.change.clone());
+        let (dir, change) = (tab.worktree.path.clone(), tab.change.clone());
         let state = tab.state.downgrade();
-        let key = (dir.clone(), tab.scope, change.path.clone());
+        let key = (dir.clone(), change.path.clone());
         tab._load = cx.spawn(async move |this, cx| {
-            let patch = cx.background_spawn(async move { git::patch(&dir, base.as_deref(), &change) }).await;
+            let patch = cx.background_spawn(async move { git::patch(&dir, &change) }).await;
             _ = this.update(cx, |this, cx| {
-                let Some(tab) = this.git.tabs.iter_mut().find(|t| t.same(&key.0, key.1, &key.2)) else { return };
+                let Some(tab) = this.git.tabs.iter_mut().find(|t| t.same(&key.0, &key.1)) else { return };
                 match patch {
                     Ok(p) if tab.patch.as_ref() == Some(&p) => {}
                     Ok(p) => {
                         let language = super::highlighter_for(Path::new(&tab.change.path));
                         match DiffFile::parse(&p) {
                             Ok(files) => {
-                                tab.message = if files.iter().any(|f| f.is_binary()) {
+                                tab.message = if files.is_empty() {
+                                    Some("Geen wijzigingen meer t.o.v. HEAD".into())
+                                } else if files.iter().any(|f| f.is_binary()) {
                                     Some("Binair bestand".into())
                                 } else if files.iter().all(|f| !f.has_changes()) {
                                     Some("Geen inhoudelijke wijziging (alleen rechten of witruimte)".into())
@@ -289,26 +260,20 @@ impl KitApp {
     }
 
     /// After a refresh: re-read every open diff (only a changed patch is re-installed,
-    /// so scroll positions survive).
+    /// so scroll positions survive). A file that left the list keeps its tab.
     fn git_reload_tabs(&mut self, cx: &mut Context<Self>) {
-        // A tab's file may have left the list (committed, reverted): keep it, its patch
-        // just becomes empty. Its base may have moved (new commits on main).
         for ix in 0..self.git.tabs.len() {
             let tab = &self.git.tabs[ix];
-            let summary = self
+            let fresh = self
                 .git
                 .repos
                 .iter()
                 .flat_map(|r| r.worktrees.iter())
-                .find(|(w, _)| w.path == tab.worktree.path && Scope::default_for(w) == tab.scope);
-            if let Some((_, Ok(c))) = summary {
-                let base = c.base.clone();
-                let fresh = c.files.iter().find(|f| f.path == tab.change.path).cloned();
-                let tab = &mut self.git.tabs[ix];
-                tab.base = base;
-                if let Some(f) = fresh {
-                    tab.change = f;
-                }
+                .find(|(w, _)| w.path == tab.worktree.path)
+                .and_then(|(_, c)| c.as_ref().ok())
+                .and_then(|c| c.files.iter().chain(&c.unversioned).find(|f| f.path == tab.change.path).cloned());
+            if let Some(f) = fresh {
+                self.git.tabs[ix].change = f;
             }
             self.load_diff(ix, cx);
         }
@@ -386,16 +351,18 @@ impl KitApp {
         let selected_repo = self.git.repo.clone();
         let repo_menu = {
             let owner = owner.clone();
-            picker_button("git-repo", Lucide::FolderGit2, repo_label, repo.map(|r| r.count()).filter(|n| *n > 0), cx).dropdown_menu(move |mut menu, _, _| {
-                for (path, name, count) in &repos {
-                    let label = if *count > 0 { format!("{name}  ·  {count}") } else { name.clone() };
-                    let (owner, path) = (owner.clone(), path.clone());
-                    menu = menu.item(PopupMenuItem::new(label).checked(Some(&path) == selected_repo.as_ref()).on_click(move |_, _, cx| {
-                        _ = owner.update(cx, |this, cx| this.git_select_repo(path.clone(), cx));
-                    }));
-                }
-                menu
-            })
+            picker_button("git-repo", Lucide::FolderGit2, repo_label, repo.map(|r| r.count()).filter(|n| *n > 0), cx)
+                .tooltip("Repository (gewijzigde bestanden, alle worktrees samen)")
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (path, name, count) in &repos {
+                        let label = if *count > 0 { format!("{name}  ·  {count}") } else { name.clone() };
+                        let (owner, path) = (owner.clone(), path.clone());
+                        menu = menu.item(PopupMenuItem::new(label).checked(Some(&path) == selected_repo.as_ref()).on_click(move |_, _, cx| {
+                            _ = owner.update(cx, |this, cx| this.git_select_repo(path.clone(), cx));
+                        }));
+                    }
+                    menu
+                })
         };
 
         let wt = self.selected_worktree();
@@ -405,112 +372,133 @@ impl KitApp {
                     .iter()
                     .map(|(w, c)| {
                         let label = if w.main { format!("{}  (hoofdmap)", w.label()) } else { w.label() };
-                        (w.path.clone(), label, c.as_ref().map_or(0, |c| c.files.len()))
+                        (w.path.clone(), label, changed(c))
                     })
                     .collect()
             })
             .unwrap_or_default();
         let wt_count = wt.and_then(|w| wts.iter().find(|(p, _, _)| *p == w.path)).map(|(_, _, n)| *n).filter(|n| *n > 0);
         let selected_wt = self.git.worktree.clone();
-        let wt_menu = {
-            let owner = owner.clone();
-            picker_button("git-worktree", Lucide::GitBranch, wt.map(|w| w.label()).unwrap_or_default(), wt_count, cx)
-                .tooltip(wt.map(|w| w.path.display().to_string()).unwrap_or_default())
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (path, label, count) in &wts {
-                        let label = if *count > 0 { format!("{label}  ·  {count}") } else { label.clone() };
-                        let (owner, path) = (owner.clone(), path.clone());
-                        menu = menu.item(PopupMenuItem::new(label).checked(Some(&path) == selected_wt.as_ref()).on_click(move |_, _, cx| {
-                            _ = owner.update(cx, |this, cx| this.git_select_worktree(path.clone(), cx));
-                        }));
-                    }
-                    menu
-                })
-        };
+        let wt_menu = picker_button("git-worktree", Lucide::GitBranch, wt.map(|w| w.label()).unwrap_or_default(), wt_count, cx)
+            .tooltip(wt.map(|w| format!("Worktree: {}", w.path.display())).unwrap_or_default())
+            .dropdown_menu(move |mut menu, _, _| {
+                for (path, label, count) in &wts {
+                    let label = if *count > 0 { format!("{label}  ·  {count}") } else { label.clone() };
+                    let (owner, path) = (owner.clone(), path.clone());
+                    menu = menu.item(PopupMenuItem::new(label).checked(Some(&path) == selected_wt.as_ref()).on_click(move |_, _, cx| {
+                        _ = owner.update(cx, |this, cx| this.git_select_worktree(path.clone(), cx));
+                    }));
+                }
+                menu
+            });
+        v_flex().flex_none().px_2().pb_2().gap_1().child(repo_menu).when(wt.is_some(), |d| d.child(wt_menu))
+    }
 
-        let scope = self.git_scope();
-        let base_label = match &self.git.current {
-            Some((_, _, Ok(c))) => format!("t.o.v. {}", c.base_label),
-            _ => String::new(),
+    fn render_changes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
+        let message = |text: String| div().px_4().py_6().text_sm().text_color(muted).child(text);
+        let list = v_flex().id("git-changes").flex_1().min_h_0().overflow_y_scroll().px_2().pb_2();
+        let changes = match (self.selected(), self.selected_repo().and_then(|r| r.error.clone())) {
+            (_, Some(e)) => return list.child(message(e)),
+            (None, _) if self.git.repos.is_empty() && self.git.loaded => return list.child(message("Geen git-repositories in dit project.".into())),
+            (None, _) => return list.child(message("Laden…".into())),
+            (Some((_, Err(e))), _) => return list.child(message(e.clone())),
+            (Some((_, Ok(c))), _) => c.clone(),
         };
-        let scope_button = |id: &'static str, label: &'static str, s: Scope, tip: &'static str, cx: &mut Context<Self>| {
-            Button::new(id).small().ghost().label(label).selected(scope == s).tooltip(tip).on_click(cx.listener(move |this, _, _, cx| this.git_set_scope(s, cx)))
-        };
-        let local = scope_button("git-scope-local", "Lokaal", Scope::Local, "Niet-gecommit werk t.o.v. HEAD", cx);
-        let branch = scope_button("git-scope-branch", "Branch", Scope::Branch, "Alles sinds de branch van main/master vertrok", cx);
         let refresh = Button::new("git-refresh")
-            .small()
+            .xsmall()
             .ghost()
             .icon(Icon::new(Lucide::RefreshCw))
             .loading(self.git.loading)
             .tooltip("Vernieuwen")
             .on_click(cx.listener(|this, _, _, cx| this.git_refresh(cx)));
-        let theme = cx.theme();
-        v_flex()
-            .flex_none()
-            .px_2()
-            .pb_2()
-            .gap_1()
-            .child(repo_menu)
-            .when(wt.is_some(), |d| d.child(wt_menu))
-            .child(
-                h_flex()
-                    .gap_0p5()
-                    .pt_1()
-                    .child(local)
-                    .child(branch)
-                    .child(div().flex_1().min_w_0().pl_1().truncate().text_xs().text_color(theme.muted_foreground).child(base_label))
-                    .child(refresh),
-            )
-    }
-
-    fn render_changes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let message = |text: String| div().px_4().py_6().text_sm().text_color(muted).child(text);
-        let list = v_flex().id("git-changes").flex_1().min_h_0().overflow_y_scroll().px_2().pb_2();
-        let repo_error = self.selected_repo().and_then(|r| r.error.clone());
-        let files = match (&self.git.current, repo_error) {
-            (_, Some(e)) => return list.child(message(e)),
-            (None, _) if self.git.repos.is_empty() && self.git.loaded => return list.child(message("Geen git-repositories in dit project.".into())),
-            (None, _) => return list.child(message("Laden…".into())),
-            (Some((_, _, Err(e))), _) => return list.child(message(e.clone())),
-            (Some((_, _, Ok(c))), _) if c.files.is_empty() => return list.child(message("Geen wijzigingen.".into())),
-            (Some((_, _, Ok(c))), _) => c.files.clone(),
-        };
-        let active = self.git.active.and_then(|a| self.git.tabs.get(a));
-        let wt = self.git.worktree.clone();
-        let scope = self.git_scope();
-        let mut list = list.child(
-            div().px_2().pt_1().pb_1().text_xs().text_color(muted).child(format!("{} {}", files.len(), if files.len() == 1 { "bestand" } else { "bestanden" })),
-        );
-        let total = files.len();
-        for (i, change) in files.into_iter().take(MAX_LISTED).enumerate() {
-            let selected = active.is_some_and(|t| Some(&t.worktree.path) == wt.as_ref() && t.scope == scope && t.change.path == change.path);
-            list = list.child(self.change_row(i, change, selected, cx));
+        let mut list = list.child(self.group_header("git-group-changes", "Wijzigingen", changes.files.len(), self.git.changes_open, Some(refresh), cx, |g| &mut g.changes_open));
+        if self.git.changes_open {
+            if changes.files.is_empty() {
+                list = list.child(div().pl_7().py_1().text_sm().text_color(muted).child("Niets te committen"));
+            }
+            list = self.change_rows(list, "changed", changes.files, cx);
         }
-        if total > MAX_LISTED {
-            list = list.child(div().px_2().py_2().text_xs().text_color(muted).child(format!("… en nog {} bestanden", total - MAX_LISTED)));
+        if !changes.unversioned.is_empty() {
+            list = list.child(self.group_header(
+                "git-group-unversioned",
+                "Niet-geversioneerde bestanden",
+                changes.unversioned.len(),
+                self.git.unversioned_open,
+                None,
+                cx,
+                |g| &mut g.unversioned_open,
+            ));
+            if self.git.unversioned_open {
+                list = self.change_rows(list, "unversioned", changes.unversioned, cx);
+            }
         }
         list
     }
 
-    fn change_row(&self, i: usize, change: Change, selected: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    #[allow(clippy::too_many_arguments)]
+    fn group_header(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        count: usize,
+        open: bool,
+        trailing: Option<Button>,
+        cx: &mut Context<Self>,
+        flag: fn(&mut GitView) -> &mut bool,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        h_flex()
+            .id(id)
+            .h(px(26.))
+            .px_1()
+            .gap_1()
+            .rounded(px(6.))
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .hover(|s| s.bg(hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let f = flag(&mut this.git);
+                *f = !*f;
+                cx.notify();
+            }))
+            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).small().text_color(muted))
+            .child(title)
+            .child(div().font_weight(FontWeight::NORMAL).text_xs().text_color(muted).child(format!("{count} {}", if count == 1 { "bestand" } else { "bestanden" })))
+            .child(div().flex_1())
+            .children(trailing)
+    }
+
+    fn change_rows(&self, mut list: Stateful<Div>, group: &'static str, files: Vec<Change>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active = self.git.active.and_then(|a| self.git.tabs.get(a));
+        let wt = self.git.worktree.clone();
+        let total = files.len();
+        for (i, change) in files.into_iter().take(MAX_LISTED).enumerate() {
+            let selected = active.is_some_and(|t| Some(&t.worktree.path) == wt.as_ref() && t.change.path == change.path);
+            list = list.child(self.change_row((group, i), change, selected, cx));
+        }
+        if total > MAX_LISTED {
+            list = list.child(div().pl_7().py_2().text_xs().text_color(cx.theme().muted_foreground).child(format!("… en nog {} bestanden", total - MAX_LISTED)));
+        }
+        list
+    }
+
+    fn change_row(&self, id: (&'static str, usize), change: Change, selected: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (dir, name) = match change.path.trim_end_matches('/').rsplit_once('/') {
             Some((d, n)) => (Some(d.to_string()), n.to_string()),
             None => (None, change.path.trim_end_matches('/').to_string()),
         };
         let folder = change.path.ends_with('/');
         let icon = if folder { Icon::new(Lucide::Folder).small().text_color(cx.theme().muted_foreground).into_any_element() } else { icons::icon(icons::ext_icon(Path::new(&name)), cx) };
-        let name = if folder { format!("{name}/") } else { name };
-        let theme = cx.theme();
         let color = status_color(change.status, cx);
+        let theme = cx.theme();
         let (muted, hover, active_bg) = (theme.muted_foreground, theme.list_hover, theme.list_active);
-        let deleted = change.status == Status::Deleted;
-        let (letter, added, removed) = (change.status.letter(), change.added, change.removed);
+        let (added, removed) = (change.added, change.removed);
         let tip: SharedString = match &change.old_path {
-            Some(old) => format!("{old} → {}", change.path).into(),
-            None => change.path.clone().into(),
+            Some(old) => format!("{}: {old} → {}", change.status.describe(), change.path).into(),
+            None => format!("{}: {}", change.status.describe(), change.path).into(),
         };
         let counts = h_flex()
             .flex_none()
@@ -519,9 +507,10 @@ impl KitApp {
             .children(added.filter(|n| *n > 0).map(|n| div().text_color(theme.success).child(format!("+{n}"))))
             .children(removed.filter(|n| *n > 0).map(|n| div().text_color(theme.danger).child(format!("−{n}"))));
         h_flex()
-            .id(("git-change", i))
+            .id(id)
             .h(px(26.))
-            .px_2()
+            .pl_6()
+            .pr_2()
             .gap_1p5()
             .rounded(px(6.))
             .text_sm()
@@ -531,18 +520,18 @@ impl KitApp {
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.open_diff(change.clone(), window, cx)))
             .child(icon)
-            .child(div().flex_none().max_w(relative(0.7)).truncate().when(deleted, |d| d.line_through()).child(name))
+            .child(div().flex_none().max_w(relative(0.7)).truncate().text_color(color).child(if folder { format!("{name}/") } else { name }))
             .child(div().flex_1().min_w_0().truncate().text_xs().text_color(muted).children(dir))
             .child(counts)
-            .child(div().flex_none().w(px(12.)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(color).child(letter))
     }
 
-    /// Diff tabs, styled like the code tabs.
+    /// Diff tabs, styled like the code tabs; the name coloured by status, as IntelliJ
+    /// colours its editor tabs.
     pub(super) fn render_diff_tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.git.tabs.is_empty() {
             return None;
         }
-        let names: Vec<String> = self.git.tabs.iter().map(|t| t.change.path.rsplit('/').next().unwrap_or_default().to_string()).collect();
+        let names: Vec<String> = self.git.tabs.iter().map(|t| t.change.path.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_string()).collect();
         let mut bar = h_flex().id("diff-tabs").flex_1().min_w_0().h_full().gap_1().overflow_x_scroll().track_scroll(&self.git.tab_scroll);
         for (ix, tab) in self.git.tabs.iter().enumerate() {
             let active = self.git.active == Some(ix);
@@ -550,7 +539,7 @@ impl KitApp {
             let detail = if dup { tab.change.path.rsplit('/').nth(1).map(str::to_string) } else { None };
             let icon = icons::icon(icons::ext_icon(Path::new(&names[ix])), cx);
             let color = status_color(tab.change.status, cx);
-            let tip: SharedString = format!("{} — {}\n{}", tab.worktree.label(), tab.change.path, tab.worktree.path.display()).into();
+            let tip: SharedString = format!("{}: {}\n{} — {}", tab.change.status.describe(), tab.change.path, tab.worktree.label(), tab.worktree.path.display()).into();
             let theme = cx.theme();
             let (muted, fg, active_bg, hover) = (theme.muted_foreground, theme.foreground, theme.secondary_active, theme.list_hover);
             let close = div()
@@ -580,8 +569,8 @@ impl KitApp {
                     .pr_1()
                     .gap_1p5()
                     .rounded(px(7.))
-                    .when(active, |d| d.bg(active_bg).text_color(fg))
-                    .when(!active, |d| d.text_color(muted).hover(|s| s.bg(hover)))
+                    .when(active, |d| d.bg(active_bg))
+                    .when(!active, |d| d.hover(|s| s.bg(hover)))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .text_sm()
                     .cursor_pointer()
@@ -589,9 +578,8 @@ impl KitApp {
                     .on_click(cx.listener(move |this, _, window, cx| this.activate_diff(ix, window, cx)))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_diff_at(ix, window, cx)))
                     .child(icon)
-                    .child(div().max_w(px(220.)).truncate().child(names[ix].clone()))
+                    .child(div().max_w(px(220.)).truncate().text_color(color).when(!active, |d| d.opacity(0.85)).child(names[ix].clone()))
                     .children(detail.map(|p| div().text_xs().text_color(muted).child(p)))
-                    .child(div().text_xs().text_color(color).child(tab.change.status.letter()))
                     .child(close),
             );
         }
@@ -693,13 +681,23 @@ fn picker_button(id: &'static str, icon: Lucide, label: String, count: Option<us
         )
 }
 
+/// IntelliJ's file status colours (Darcula / IntelliJ Light): blue changed, green new,
+/// grey deleted, red-brown unversioned, red conflicted.
 fn status_color(status: Status, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match status {
-        Status::Modified | Status::Renamed => theme.warning,
-        Status::Added | Status::Untracked => theme.success,
-        Status::Deleted | Status::Conflicted => theme.danger,
-    }
+    let dark = cx.theme().is_dark();
+    let hex = match (status, dark) {
+        (Status::Modified | Status::Renamed, true) => 0x6897BB,
+        (Status::Modified | Status::Renamed, false) => 0x0032A0,
+        (Status::Added, true) => 0x629755,
+        (Status::Added, false) => 0x067D17,
+        (Status::Deleted, true) => 0x8C8C8C,
+        (Status::Deleted, false) => 0x6C707E,
+        (Status::Untracked, true) => 0xD1675A,
+        (Status::Untracked, false) => 0x993300,
+        (Status::Conflicted, true) => 0xD5756C,
+        (Status::Conflicted, false) => 0xD12424,
+    };
+    rgb(hex).into()
 }
 
 /// Every repo's worktrees and their changes, one thread per repo.
@@ -715,7 +713,7 @@ fn summarize(repos: Vec<PathBuf>) -> Vec<RepoSummary> {
                             let worktrees = wts
                                 .into_iter()
                                 .map(|w| {
-                                    let c = git::changes(&w, Scope::default_for(&w));
+                                    let c = git::changes(&w);
                                     (w, c)
                                 })
                                 .collect();
