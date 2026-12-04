@@ -9,7 +9,7 @@
 | A | **GPUI + GPUI Kit** (Longbridge) | Rust | Metal, CoreText | Kit v0.12.0 (30-11-2026) | Apache-2.0 | 22k | ✅ editor (rope, tree-sitter, folding, decorations) | ✅ split/unified + review-decoraties |
 | B | **Zed forken** en strippen | Rust | GPUI (Metal) | Zed v1.31.0 (02-12-2026) | GPL-3 (editor), Apache (gpui) | 96k | ✅ volledige editor | ✅ git diff + review |
 | C | **Zed gebruiken** + eigen Kotlin-LSP (geen eigen UI) | Rust (alleen LSP) | – | – | – | – | ✅ | ✅ |
-| D | **Rune** (anomalyco, team van opencode) | Rust | wgpu, eigen renderer, parley | geen release, git-only (repo sinds 22-10-2026) | MIT | 9.5k | ❓ niet gezien | ✅ split diff in rune-kit |
+| D | **Rune** (anomalyco, team van opencode) | Rust | wgpu, eigen renderer, parley | geen release, git-only (repo sinds 22-10-2026) | MIT | 9.5k | ✅ `CodeEditor` met read-only (sinds 02-12-2026) | ✅ split diff in rune-kit |
 | E | **Floem** (Lapce) | Rust | wgpu/vello | v0.2.0 (11-2024) | MIT | 4.4k | ✅ editor-view (uit Lapce) | ❌ |
 | F | **Iced** | Rust | wgpu, cosmic-text | 0.14.0 (12-2025) | MIT | 32k | ⚠️ `text_editor` + syntect, basic | ❌ |
 | G | **Slint** | Rust + .slint DSL | Skia / FemtoVG | v1.19.1 (24-11-2026) | GPL / royalty-free / commercieel | 25k | ❌ | ❌ |
@@ -77,3 +77,28 @@ De top 4 ligt dicht bij elkaar. De keuze hangt vooral af van welke afweging je b
 - **O. Compose Desktop**: verleidelijk, want jullie kennen Kotlin. Maar de UI draait dan op een JVM, en dat is precies wat requirement 8 wil vermijden.
 
 **Aanbeveling blijft A**, met C als parallelle hedge (de eigen index als LSP in Zed) en L als terugvaloptie als GPUI Kit in de prestatiespike tegenvalt.
+
+## 4. Toevoeging: schoonheidsplafond + second opinion (Astra)
+
+Nieuwe eis: de UI moet *zeer mooi* kunnen zijn. Astra (GPT-6.2, xhigh) kreeg de matrix en de requirements zonder onze aanbeveling, en voegde **Schoonheidsplafond ×4** toe (maximum 140).
+
+| Rang | Stack | Basis /120 | Schoonheid /5 | Totaal /140 |
+|---|---|---:|---:|---:|
+| 1 | GPUI + GPUI Kit | 101 | 4 | **117** |
+| 2 | SwiftUI + AppKit | 97 | 5 | **117** |
+| 3 | Zed-fork | 96 | 4 | **112** |
+| 4 | Zed + Rust-kern via LSP | 92 | 4 | **108** |
+| 5 | Qt 6 | 91 | 4 | **107** |
+| – | Rune | – | 4 | 103 |
+
+Correcties die Astra vond (en die wij verifieerden):
+- **Glas naast GPUI kán toch:** [Rhein-Industries/gpui-macos](https://github.com/Rhein-Industries/gpui-macos) zet echte `NSGlassEffectView`-sidebars, een AppKit-toolbar en SF Symbols rond GPUI Kit-inhoud. Wel klein (4 ★) en vastgepind op Kit 0.7.1, dus niet voor v1.
+- **Rune heeft sinds 2-12-2026 een `CodeEditor`** met read-only-modus en highlighting.
+- **GPUI Kit levert geen Vue-grammar mee.** Wij brengen tree-sitter-vue zelf mee.
+- **De performance van SwiftUI-codeviews is onbewezen** bij grote bestanden. CodeEditSourceEditor noemt zichzelf nog niet productierijp, en STTextView had scrollhaperingen bij 30k regels.
+
+**Consensus (Claude + Astra):** GPUI + GPUI Kit eerst, SwiftUI + AppKit als nummer twee, en Zed + onze index als LSP als vangnet.
+
+**Beslissend experiment:** twee dagen per stack (GPUI Kit vs SwiftUI/AppKit), allebei voor hetzelfde reviewscherm met dezelfde Rust-data: één echte worktree, een bestand van 200k regels en een `.vue`-component. Daarin: zoeken, van Kotlin-interface naar Java-implementatie springen, usages openen en een diffselectie met context kopiëren. Gemeten in een release-build op een 120 Hz-Mac.
+- **Grenzen:** < 1 % gemiste frames tijdens scrollen en p95 < 100 ms van bestandskeuze tot leesbare code.
+- **Beslisregel:** halen beide de grenzen, dan wint GPUI Kit, tenzij het team in een blinde vergelijking consequent de SwiftUI-versie mooier vindt. Haalt geen van beide het, dan wordt het Zed + LSP.
