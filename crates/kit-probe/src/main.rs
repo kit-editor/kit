@@ -10,6 +10,9 @@
 //!   def <path:line:col>     go to definition (Cmd+B / Cmd+click), 1-based
 //!   usages <Name|FQN>       find usages (Alt+F7)
 //!   bench-def <n>           resolve n random identifiers, report outcome mix
+//!   klikset <file>          score go-to-definition / implementations against reference clicks
+
+mod klikset;
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -139,6 +142,7 @@ fn run(idx: &Index, parts: &[String]) {
             }
         }
         "bench-def" => bench_def(idx, arg.parse().unwrap_or(500)),
+        "klikset" => klikset::run(idx, arg),
         c => println!("  unknown command {c}"),
     }
 }

@@ -1,0 +1,78 @@
+# Kit klikset: wat IntelliJ doet bij ⌘B (def) en ⌥⌘B (impls), als referentie voor Kit.
+# Corpus: ~/projects/marcando-platform (lokaal, read-only).
+# Draaien: target/release/kit-probe ~/projects/marcando-platform klikset bench/klikset-marcando.txt
+#
+# Ground truth: handmatig bepaald door de code te lezen en met grep (Claude, 2026-12-04),
+# niet door in IntelliJ te klikken. Klopt een regel niet met IntelliJ, pas `verwacht` aan
+# en zet `ij` op ja zodra hij in IntelliJ is nagekeken.
+#
+# Formaat (velden gescheiden door |):
+#   id | soort | bron | symbool[#n] | verwacht | ij | notitie
+#   soort    def (⌘B) of impls (⌥⌘B)
+#   bron     pad:regel (1-based); het n-de voorkomen van `symbool` op die regel (standaard #1)
+#   verwacht def: één of meer pad:regel (regel van de naam van de declaratie), of `extern`
+#            impls: de volledige verzameling pad:regel van de implementaties
+#   ij       ja = nagekeken in IntelliJ, nee = nog niet
+# Aliassen: `@NAAM pad` definieert een padprefix; gebruik als NAAM:regel.
+
+@LIC marcando-api/marcando-api-server/src/main/kotlin/be/marcando/api/graphql/basket/LineItemController.kt
+@SVC marcando-api/marcando-api-service/src/main/kotlin/be/marcando/api/service
+@PRICING marcando-api/marcando-api-service/src/main/kotlin/be/marcando/api/service/catalog/pricing-model.kt
+@SAR marcando-api/marcando-api-repository/src/main/kotlin/be/marcando/api/repository/security/apikey/ScopedApiKeyRepository.kt
+@ADR marcando-model/marcando-base-model/src/main/java/com/encima/comp/apikey/ApiKeyDiagnosticRule.java
+@PAN marcando-seo/marcando-seo-helpers/src/main/kotlin/be/marcando/seo/expression/ParentArticleNameUrlExpressionHelperFactory.kt
+@VAB marcando-vue-platform/packages/platform/src/ui/product/VariantAddToBasket.vue
+@PLAT marcando-vue-platform/packages/platform/src
+@VUE marcando-vue-platform/src
+
+# ── Kotlin ────────────────────────────────────────────────────────────────────
+k01 | def | LIC:43 | ProductService | SVC/catalog/ProductService.kt:13 | nee | via wildcard-import catalog.*
+k02 | def | LIC:44 | LineItemAttributeService | SVC/basket/LineItemAttributeService.kt:22 | nee | expliciete import
+k03 | def | LIC:48 | AbstractBasketController | marcando-api/marcando-api-server/src/main/kotlin/be/marcando/api/graphql/basket/AbstractBasketController.kt:8 | nee | zelfde package, geen import
+k04 | def | LIC:50 | priceDisplayResolver | LIC:47 | nee | constructor-property
+k05 | def | LIC:50 | apply | SVC/catalog/price/PriceDisplayResolver.kt:17 | nee | overload: 3× apply, argument is Pricing
+k06 | def | LIC:50 | unitPricing | SVC/sales/basket/model/lineitem/LineItemPricing.kt:7 | nee | extensiefunctie op LineItem, ontvanger is VariantLineItemImpl
+k07 | def | LIC:81 | createSurchargeItems | LIC:83 | nee | private member
+k08 | def | LIC:88 | unitPricingInternal | SVC/sales/basket/model/lineitem/LineItem.kt:70 | nee | property uit super-interface LineItem
+k09 | def | LIC:89 | surcharges | PRICING:120 | nee | type afgeleid: val pricing = lineItem.unitPricingInternal
+k10 | def | LIC:91 | relation | PRICING:220 | nee | lambda-parameter uit List<Surcharge>.mapNotNull (generics)
+k11 | def | LIC:97 | chargeProduct | SVC/catalog/ProductService.kt:75 | nee | methode op interface-veld
+k12 | def | LIC:98 | serviceContext | SVC/catalog/ProductService.kt:76 | nee | named argument → parameter
+k13 | def | LIC:104 | randomUUID | extern | nee | java.util.UUID.randomUUID (statische import)
+k14 | def | LIC:106 | PricingInternal | PRICING:117 | nee | constructor-aanroep
+k15 | def | LIC:121 | trimToEmpty | SVC/util/StringUtils.kt:11 | nee | extensie; dezelfde naam bestaat ook in encima-jpa, de import beslist
+k16 | def | LIC:119 | allCategoryIds | marcando-api/marcando-api-repository/src/main/kotlin/be/marcando/api/repository/catalog/model/IndexProduct.kt:100 | nee | extensie-property, ander Gradle-module
+k17 | def | LIC:71 | createComparePricing | LIC:303 | nee | private extensie binnen de klasse
+k18 | def | SAR:20 | ApiKeyDiagnosticRule | marcando-model/marcando-kotlin-model/src/main/kotlin/be/marcando/model/apikey/ApiKeyDiagnosticRule.kt:26 | nee | dezelfde naam bestaat als Java-entity: import beslist
+k19 | def | SAR:19 | ApiKeyOperationUsageRecord | SAR:24 | nee | zelfde bestand
+k20 | def | SAR:6 | Instant | extern | nee | JDK
+
+# ── Java en Kotlin→Java ───────────────────────────────────────────────────────
+j01 | def | ADR:21 | ApiKey | marcando-model/marcando-base-model/src/main/java/com/encima/comp/apikey/ApiKey.java:24 | nee | zelfde package; er is ook een Kotlin ApiKey
+j02 | def | ADR:20 | BaseModificationInfo | extern | nee | zit alleen in een jar
+j03 | def | ADR:46 | apiKey | ADR:21 | nee | veld
+j04 | def | ADR:50 | apiKey#1 | ADR:21 | nee | this.apiKey → veld
+j05 | def | ADR:50 | apiKey#2 | ADR:49 | nee | parameter
+j06 | def | PAN:21 | UrlExpressionHelperFactory | encima-seo/seo-core-groovy/src/main/groovy/com/encima/rewriting/component/expression/UrlExpressionHelperFactory.java:8 | nee | Java-bestand in een groovy-map
+j07 | def | PAN:59 | parentArticle | marcando-model/marcando-shop-model/src/main/java/com/encima/comp/articleset/ArticleSet.java:41 | nee | Kotlin-property → Java-getter na cast; module hangt af van shop-model (sync-model heeft dezelfde FQN)
+j08 | def | PAN:64 | fetchMainArticle | PAN:69 | nee | overload op Long-argument
+j09 | def | PAN:34 | fetchMainArticle | PAN:58 | nee | overload op context-argument
+j10 | def | PAN:33 | component | encima-seo/seo-core-groovy/src/main/groovy/com/encima/rewriting/component/ComponentRewriteContext.groovy:26 | nee | Groovy-klasse (Kit indexeert geen Groovy)
+j11 | def | PAN:41 | FwComponent | extern | nee | import-alias van com.encima.fw.Component (jar)
+
+# ── Vue / TypeScript ──────────────────────────────────────────────────────────
+v01 | def | VAB:38 | dialogService | PLAT/core/runtime/dialog.service.ts:303 | nee | #platform-alias via tsconfig paths
+v02 | def | VAB:38 | openProduct | PLAT/core/runtime/dialog.service.ts:300 | nee | klasseveld via geïmporteerde instantie
+v03 | def | VAB:42 | usePlatformCapability | PLAT/core/runtime/host.ts:57 | nee | #platform-alias
+v04 | def | VAB:43 | hasProductContextMenuActions | PLAT/ui/catalog/product/productContextMenuActions.ts:7 | nee | #platform-alias
+v05 | def | VAB:75 | MultiAddToBasket | PLAT/ui/product/MultiAddToBasket.vue:1 | nee | component in template
+v06 | def | VAB:83 | handleQuantitiesUpdated | VAB:56 | nee | template → script setup
+v07 | def | VAB:48 | activeUnit | VAB:35 | nee | lokale const in script setup
+t01 | def | PLAT/core/runtime/dialog.service.ts:300 | openProduct#2 | PLAT/core/runtime/product.dialog.ts:123 | nee | aanroep gaat naar de geïmporteerde functie, niet naar het klasseveld
+t02 | def | VUE/sck/services/orderList.service.ts:4 | cupOrderListService | VUE/cup/services/orderList.service.ts:40 | nee | @/-alias + import-alias
+
+# ── Implementaties (⌥⌘B) ─────────────────────────────────────────────────────
+i01 | impls | SVC/delivery/DeliveryManifest.kt:18 | DeliveryManifest | SVC/customer/impl/CustomerCheckoutMethodsServiceImpl.kt:184, SVC/sales/basket/impl/BasketDeliveryManifest.kt:28, SVC/delivery/DeliveryManifest.kt:195 | nee |
+i02 | impls | SAR:12 | ScopedApiKeyRepository | marcando-api/marcando-api-repository/src/main/kotlin/be/marcando/api/repository/security/apikey/impl/JpaScopedApiKeyRepository.kt:24 | nee |
+i03 | impls | SVC/catalog/price/PriceDisplayResolver.kt:15 | PriceDisplayResolver | SVC/catalog/price/PriceDisplayResolver.kt:35 | nee | IntelliJ toont daarnaast 7 anonieme objects in tests
+i04 | impls | SVC/basket/LineItemAttributeService.kt:22 | LineItemAttributeService | SVC/basket/LineItemAttributeService.kt:29 | nee |
