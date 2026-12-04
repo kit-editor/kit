@@ -32,6 +32,8 @@ Het gat: *een read-only code-browser die snel is, Kotlin/Vue goed genoeg begrijp
 
 ## 2. UI-stack
 
+> Volledige vergelijking van 16 opties met scores: [ui-alternatives.md](ui-alternatives.md)
+
 | Stack | Oordeel |
 |---|---|
 | **GPUI + GPUI Kit** ✅ | Zed's framework: GPU (Metal) rendering, native tekstvorming via CoreText, 120 fps. GPUI Kit (ex-"gpui-component", Longbridge, ~22k ★, Apache-2.0) v0.12.0 (30 nov 2026) levert 75+ componenten waaronder een **code-editor** (rope, tree-sitter highlighting, display map, folding, decorations) en een **diff-component** (split/unified, parser, review-decoraties, copy). Risico: pre-1.0, breaking changes per minor release, `gpui` op crates.io loopt achter (0.2.2) en Kit pint zijn eigen snapshot (`gpui-pre`). → Eén versie pinnen, bewust upgraden. |
