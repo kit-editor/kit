@@ -24,7 +24,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Ga naar definitie", "⌘B  ·  ⌘-klik"),
     ("Implementaties", "⌥⌘B"),
     ("Find usages", "⌥F7"),
-    ("Terug / vooruit", "⌘[  ·  ⌘]"),
+    ("Terug / vooruit", "⌘[  ·  ⌘]  ·  muisknoppen"),
     ("Tab sluiten", "⌘W  ·  middelklik"),
     ("Volgende / vorige tab", "⌘⇧]  ·  ⌘⇧["),
     ("Zijbalk", "⌘1"),

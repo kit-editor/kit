@@ -967,6 +967,19 @@ impl Render for KitApp {
             .on_action(cx.listener(Self::toggle_results))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::open_settings))
+            // Mouse back / forward buttons (and the swipe some mice send instead), caught
+            // before the editor sees the click.
+            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| match e.button {
+                MouseButton::Navigate(NavigationDirection::Back) => {
+                    cx.stop_propagation();
+                    this.navigate_back(&NavigateBack, window, cx);
+                }
+                MouseButton::Navigate(NavigationDirection::Forward) => {
+                    cx.stop_propagation();
+                    this.navigate_forward(&NavigateForward, window, cx);
+                }
+                _ => {}
+            }))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))

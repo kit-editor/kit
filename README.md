@@ -52,7 +52,7 @@ Elk bestand opent in een tab (max. 10, zoals IntelliJ; de langst niet bekeken ta
 | ⌘-klik / ⌘B | ga naar definitie (op een declaratie: usages) |
 | ⌥⌘B | implementaties / overrides |
 | ⌥F7 | find usages |
-| ⌘[ / ⌘] (of ⌥⌘← / ⌥⌘→) | terug / vooruit |
+| ⌘[ / ⌘] (of ⌥⌘← / ⌥⌘→, of de terug/vooruit-knoppen van je muis) | terug / vooruit |
 | ⌘W / middelklik | tab sluiten |
 | ⌘⇧] / ⌘⇧[ (of ⌃→ / ⌃←) | volgende / vorige tab |
 | ⌘1 | zijbalk aan/uit |

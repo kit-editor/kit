@@ -117,6 +117,16 @@ impl KitApp {
         cx.notify();
     }
 
+    /// Switch tabs as the user does (click, ⌘⇧]): recorded in back / forward history,
+    /// so the mouse back button returns to the previous file, as in IntelliJ.
+    pub(super) fn switch_to_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        let st = tab.editor.read(cx);
+        let p = st.text().offset_to_point(st.cursor());
+        let loc = Loc { file: tab.file, line: p.row as u32, col: p.column as u32 };
+        self.jump(loc, window, cx);
+    }
+
     pub(super) fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
             return;
@@ -153,13 +163,13 @@ impl KitApp {
 
     pub(super) fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(a) = self.active {
-            self.activate_tab((a + 1) % self.tabs.len(), window, cx);
+            self.switch_to_tab((a + 1) % self.tabs.len(), window, cx);
         }
     }
 
     pub(super) fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(a) = self.active {
-            self.activate_tab((a + self.tabs.len() - 1) % self.tabs.len(), window, cx);
+            self.switch_to_tab((a + self.tabs.len() - 1) % self.tabs.len(), window, cx);
         }
     }
 
@@ -223,7 +233,7 @@ impl KitApp {
                         let path: SharedString = path.into();
                         move |window, cx| gpui_kit::component::tooltip::Tooltip::new(path.clone()).build(window, cx)
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| this.activate_tab(ix, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.switch_to_tab(ix, window, cx)))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab_at(ix, window, cx)))
                     .child(icon)
                     .child(div().max_w(px(220.)).truncate().child(names[ix].clone()))
