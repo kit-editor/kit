@@ -14,6 +14,8 @@ pub struct Tab {
     pub editor: Entity<EditorState>,
     /// What ⌘-click needs to resolve symbols in this file.
     pub shared: Rc<RefCell<Shared>>,
+    /// Review notes in the gutter and the text.
+    pub notes: super::annotations::NoteDecorations,
     /// Keeps the import block folded until the user opens it.
     _imports: Option<Subscription>,
 }
@@ -46,9 +48,11 @@ impl KitApp {
         let editor = self.new_editor(&shared, highlighter_for(&path), src.clone(), window, cx);
         let imports = import_block(&src).map(|block| fold_imports(&editor, block, cx));
         shared.borrow_mut().current = index.ctx_from_source(file, src);
+        let notes = Self::new_note_decorations(&editor, cx);
         // New tabs go right of the active one, like IntelliJ.
         let at = self.active.map_or(self.tabs.len(), |a| a + 1);
-        self.tabs.insert(at, Tab { file, editor, shared, _imports: imports });
+        self.tabs.insert(at, Tab { file, editor, shared, notes, _imports: imports });
+        self.sync_note_marks(cx);
         if let Some(a) = self.active.as_mut()
             && *a >= at
         {
@@ -122,13 +126,9 @@ impl KitApp {
         self.recent.push(file);
         self.tab_scroll.scroll_to_item(ix);
         if let Some(index) = &self.index {
+            crate::recent_files::remember(&index.abs_path(file));
             let id: SharedString = index.files[file as usize].path.to_string_lossy().to_string().into();
-            self.tree_state.update(cx, |t, cx| {
-                t.reveal_item(&id, ScrollStrategy::Center, cx);
-                if let Some(i) = t.index_of(&id) {
-                    t.set_selected_index(Some(i), cx);
-                }
-            });
+            self.reveal_sidebar_item(&id, ScrollStrategy::Center, cx);
         }
         focus.focus(window, cx);
         cx.notify();

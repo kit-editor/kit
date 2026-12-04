@@ -36,7 +36,7 @@ pub struct Entry {
 
 const LIMIT: usize = 60;
 
-pub fn search(index: &Index, mode: Mode, query: &str, recent: &[u32]) -> Vec<Entry> {
+pub fn search(index: &Index, mode: Mode, query: &str, recent: &[u32], current: Option<u32>) -> Vec<Entry> {
     let query = query.trim();
     if mode == Mode::Recent {
         // Newest first, the open file left out so ⌘E ⏎ toggles back to the previous one.
@@ -44,7 +44,7 @@ pub fn search(index: &Index, mode: Mode, query: &str, recent: &[u32]) -> Vec<Ent
         return recent
             .iter()
             .rev()
-            .skip(1)
+            .filter(|&&file| Some(file) != current)
             .map(|&f| file_entry(index, f))
             .filter(|e| q.is_empty() || subsequence(&e.name.to_lowercase(), &q))
             .take(LIMIT)

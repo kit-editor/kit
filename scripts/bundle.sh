@@ -11,13 +11,7 @@ ICONSET=target/release/Kit.iconset
 rm -rf "$APP" "$ICONSET"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$ICONSET"
 
-# Icon: render the SVG once (headless Chrome), then derive every iconset size.
-PNG=target/release/app-icon-1024.png
-if [ ! -f "$PNG" ] || [ assets/app-icon.svg -nt "$PNG" ]; then
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --disable-gpu \
-    --hide-scrollbars --default-background-color=00000000 --window-size=1024,1024 \
-    --screenshot="$PWD/$PNG" "file://$PWD/assets/app-icon.svg" >/dev/null 2>&1
-fi
+PNG=assets/app-icon.png
 for s in 16 32 128 256 512; do
   sips -z $s $s "$PNG" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
   d=$((s * 2))

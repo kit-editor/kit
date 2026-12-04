@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 kit-index = { path = "../kit-index" }
 gpui-kit.workspace = true
+globset = "0.4"
 lsp-types.workspace = true
 anyhow.workspace = true
 mimalloc.workspace = true

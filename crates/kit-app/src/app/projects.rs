@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::project::{Project, repos_in};
-use crate::settings::Workspace;
+use crate::settings::{RepoGroup, Workspace};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Icon;
 use gpui_kit::component::checkbox::Checkbox;
@@ -14,7 +15,33 @@ pub(super) struct Draft {
     /// Position in `settings.workspaces`, or `None` for a new one.
     editing: Option<usize>,
     name: Entity<InputState>,
-    repos: BTreeSet<PathBuf>,
+    pub(super) layout: Workspace,
+    groups: Vec<GroupDraft>,
+    original: Option<Workspace>,
+    conflict: bool,
+    _name_changes: Subscription,
+}
+
+struct GroupDraft {
+    name: Entity<InputState>,
+    original_name: Option<String>,
+    key: String,
+    _changes: Subscription,
+}
+
+impl GroupDraft {
+    fn new(name: &str, existing: Option<&RepoGroup>, window: &mut Window, cx: &mut Context<KitApp>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Groepsnaam").default_value(name.to_owned()));
+        let changes = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) { cx.notify(); }
+        });
+        Self {
+            name: input,
+            original_name: existing.map(|g| g.name.clone()),
+            key: name.to_owned(),
+            _changes: changes,
+        }
+    }
 }
 
 fn home_relative(p: &Path) -> String {
@@ -47,30 +74,176 @@ impl KitApp {
         .detach();
     }
 
-    fn edit_workspace(&mut self, editing: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let existing = editing.and_then(|i| self.settings.workspaces.get(i)).cloned().unwrap_or_default();
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Naam, bv. Marcando").default_value(existing.name));
-        self.workspace_draft = Some(Draft { editing, name, repos: existing.repos.into_iter().collect() });
+    pub(super) fn edit_workspace(&mut self, editing: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let original = editing.and_then(|i| self.settings.workspaces.get(i)).cloned();
+        let existing = original.clone().unwrap_or_default();
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Naam, bv. Marcando").default_value(existing.name.clone()));
+        let changes = cx.subscribe(&name, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) { cx.notify(); }
+        });
+        let groups = existing.groups.iter().map(|g| GroupDraft::new(&g.name, Some(g), window, cx)).collect();
+        self.workspace_draft = Some(Draft { editing, conflict: false, original, name, layout: existing, groups, _name_changes: changes });
         cx.notify();
     }
 
     fn save_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = self.workspace_draft.take() else { return };
-        let name = draft.name.read(cx).value().trim().to_string();
-        let ws = Workspace { name, repos: draft.repos.into_iter().collect() };
-        self.update_settings(window, cx, |s| match draft.editing.filter(|&i| i < s.workspaces.len()) {
-            Some(i) => s.workspaces[i] = ws,
-            None => s.workspaces.push(ws),
-        });
+        let latest = Settings::load();
+        let existing = draft.original.as_ref().and_then(|original| latest.workspaces.iter().position(|ws| ws.name == original.name && ws.repos == original.repos));
+        if let Some(original) = &draft.original {
+            let unchanged = existing.is_some_and(|i| {
+                let saved = &latest.workspaces[i];
+                original.root_order == saved.root_order && original.groups.iter().map(|g| (&g.name, &g.repos))
+                    .eq(saved.groups.iter().map(|g| (&g.name, &g.repos)))
+            });
+            if !unchanged {
+                self.workspace_draft = Some(Draft { conflict: true, ..draft });
+                cx.notify();
+                return;
+            }
+        }
+        let mut ws = draft.layout;
+        ws.name = draft.name.read(cx).value().trim().to_owned();
+        if let Some(i) = existing { ws.ungrouped_sort = latest.workspaces[i].ungrouped_sort; }
+        ws.open_on_startup = existing.is_some_and(|i| latest.workspaces[i].open_on_startup);
+        ws.root_order = ws.ordered_roots();
+        for row in &mut ws.root_order {
+            if let WorkspaceRow::Group(key) = row && let Some(g) = draft.groups.iter().find(|g| &g.key == key) {
+                *key = g.name.read(cx).value().trim().to_owned();
+            }
+        }
+        for group in &mut ws.groups {
+            let g = draft.groups.iter().find(|g| g.key == group.name).expect("group name input");
+            group.name = g.name.read(cx).value().trim().to_owned();
+            if let Some(saved) = existing.and_then(|i| latest.workspaces[i].groups.iter().find(|saved| Some(&saved.name) == g.original_name.as_ref())) {
+                group.collapsed = saved.collapsed;
+                group.sort = saved.sort;
+            }
+        }
+        let was_active = draft.original.as_ref().and_then(Workspace::project).as_ref() == Some(&self.project);
+        let next = ws.project();
+        let mut settings = latest;
+        match existing {
+            Some(i) => settings.workspaces[i] = ws,
+            None => settings.workspaces.push(ws),
+        }
+        settings.save();
+        if was_active && let Some(project) = &next && self.project.same_files(project) && self.project.name != project.name {
+            self.project = project.clone();
+            window.set_window_title(&format!("Kit — {}", project.name));
+            if let Some((p, _, _)) = cx.global_mut::<crate::Projects>().0.iter_mut().find(|(_, _, w)| w.window_id() == window.window_handle().window_id()) {
+                *p = project.clone();
+            }
+            self.settings = settings.clone();
+            self.rebuild_tree(cx);
+        }
+        self.replace_settings(settings.clone(), cx);
+        // Settings can edit another workspace while its code window is already open.
+        let others: Vec<_> = cx.global::<crate::Projects>().0.iter().filter(|(_, _, w)| w.window_id() != window.window_handle().window_id())
+            .filter_map(|(_, app, _)| app.upgrade()).collect();
+        for app in others {
+            app.update(cx, |this, cx| this.replace_settings(settings.clone(), cx));
+        }
+        if was_active && let Some(next) = next && !self.project.same_files(&next) {
+            crate::open_project(next, cx);
+        }
+    }
+
+    fn render_group_editor(&self, draft: &Draft, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut panel = v_flex().gap_2().child(h_flex().justify_between().items_center()
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Groepen in de zijbalk"))
+            .child(Button::new("new-repo-group").ghost().small().icon(Icon::new(Lucide::Plus)).label("Nieuwe groep")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let Some(d) = this.workspace_draft.as_mut() else { return };
+                    let names: BTreeSet<_> = d.groups.iter().map(|g| g.name.read(cx).value().trim().to_owned()).collect();
+                    let name = (1..).map(|n| format!("Groep {n}")).find(|name| !names.contains(name)).unwrap();
+                    let mut group = GroupDraft::new(&name, None, window, cx);
+                    while d.groups.iter().any(|g| g.key == group.key) { group.key.push('#'); }
+                    d.layout.groups.push(RepoGroup { name: group.key.clone(), ..Default::default() });
+                    d.groups.push(group);
+                    cx.notify();
+                }))));
+        let owner = cx.entity().downgrade();
+        let grip = || Icon::new(Lucide::GripVertical).small().text_color(cx.theme().muted_foreground);
+        let mut rows = Vec::new();
+        for row in draft.layout.ordered_roots() {
+            rows.push((row.clone(), false));
+            if let WorkspaceRow::Group(key) = row
+                && let Some(group) = draft.layout.groups.iter().find(|g| g.name == key) {
+                rows.extend(group.repos.iter().cloned().map(|p| (WorkspaceRow::Repo(p), true)));
+            }
+        }
+        for (i, (row, nested)) in rows.into_iter().enumerate() {
+            let el = h_flex().id(("order-row", i)).gap_2().items_center().min_h(px(26.)).when(nested, |el| el.pl_5());
+            match &row {
+                WorkspaceRow::Group(key) => {
+                    let group = draft.groups.iter().find(|g| &g.key == key).expect("group input");
+                    let drag = RowDrag::new(owner.clone(), Surface::Editor, row.clone(), group.name.read(cx).value());
+                    let handle = drag.source(div().id(("group-grip", i)).cursor_grab().child(grip()));
+                    let key = key.clone();
+                    let el = el.child(handle).child(div().flex_1().child(Input::new(&group.name).small()))
+                        .child(Button::new(("group-remove", i)).ghost().small().icon(IconName::Close).tooltip("Groep opheffen")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(d) = &mut this.workspace_draft {
+                                    d.layout.groups.retain(|g| g.name != key);
+                                    d.layout.root_order.retain(|r| r != &WorkspaceRow::Group(key.clone()));
+                                    d.groups.retain(|g| g.key != key);
+                                }
+                                cx.notify();
+                            })));
+                    panel = panel.child(drag.target(el, false));
+                }
+                WorkspaceRow::Repo(repo) => {
+                    let label = if draft.layout.repos.iter().filter(|r| r.file_name() == repo.file_name()).count() > 1 { home_relative(repo) } else { repo_name(repo) };
+                    let drag = RowDrag::new(owner.clone(), Surface::Editor, row.clone(), label.clone().into());
+                    let handle = drag.source(h_flex().id(("repo-grip", i)).gap_2().flex_1().cursor_grab().child(grip()).child(div().text_sm().truncate().child(label)));
+                    let el = el.child(handle).when(!draft.groups.is_empty(), |el| {
+                        el.child(self.repo_group_selector(draft, repo, i, cx))
+                    });
+                    panel = panel.child(drag.target(el, nested));
+                }
+            }
+        }
+        panel
+    }
+
+    fn repo_group_selector(&self, draft: &Draft, repo: &Path, i: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let current = draft.layout.groups.iter().find(|g| g.repos.iter().any(|p| p == repo)).map(|g| &g.name);
+        let mut choices = vec![(None, "Geen groep".to_owned())];
+        choices.extend(draft.groups.iter().map(|g| (Some(g.key.clone()), g.name.read(cx).value().trim().to_owned())));
+        let selected = choices.iter().position(|(key, _)| key.as_ref() == current).unwrap_or(0);
+        let owner = cx.entity().downgrade();
+        let repo = repo.to_owned();
+        Button::new(("repo-group", i)).small().outline().label(choices[selected].1.clone()).icon(IconName::ChevronDown)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (j, (key, label)) in choices.iter().enumerate() {
+                    let (owner, key, repo) = (owner.clone(), key.clone(), repo.clone());
+                    menu = menu.item(PopupMenuItem::new(label.clone()).checked(j == selected).on_click(move |_, _, cx| {
+                        _ = owner.update(cx, |this, cx| {
+                            if let Some(d) = &mut this.workspace_draft {
+                                if let Some(key) = &key {
+                                    d.layout.move_row(&WorkspaceRow::Repo(repo.clone()), &WorkspaceRow::Group(key.clone()), crate::workspace_order::Placement::Inside);
+                                } else {
+                                    for g in &mut d.layout.groups { g.repos.retain(|p| p != &repo); }
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }));
+                }
+                menu
+            })
     }
 
     fn toggle_repos(&mut self, repos: Vec<PathBuf>, on: bool, cx: &mut Context<Self>) {
         if let Some(d) = self.workspace_draft.as_mut() {
             for r in repos {
                 if on {
-                    d.repos.insert(r);
+                    if !d.layout.repos.contains(&r) { d.layout.repos.push(r); }
                 } else {
-                    d.repos.remove(&r);
+                    d.layout.repos.retain(|p| p != &r);
+                    for g in &mut d.layout.groups { g.repos.retain(|p| p != &r); }
+                    d.layout.root_order.retain(|row| row != &WorkspaceRow::Repo(r.clone()));
                 }
             }
             cx.notify();
@@ -82,8 +255,49 @@ impl KitApp {
         let workspaces = self.render_workspaces(cx);
         v_flex()
             .child(Self::page_header("Projecten", "Mappen met repos, en workspaces die repos samen indexeren", cx))
+            .child(self.render_hidden_folders(cx))
             .child(folders)
             .child(workspaces)
+    }
+
+    pub(super) fn add_folder_rule(&mut self, rule: FolderRule, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.project.clone();
+        self.update_settings(window, cx, |s| s.add_folder_rule(&project, rule));
+    }
+
+    pub(super) fn add_folder_pattern(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pattern = self.folder_pattern_input.read(cx).value().trim().to_owned();
+        if let Err(message) = crate::tree::folder_pattern(&pattern) {
+            self.folder_pattern_error = Some(message);
+            cx.notify();
+            return;
+        }
+        self.add_folder_rule(FolderRule::Pattern(pattern), window, cx);
+        self.folder_pattern_input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.folder_pattern_error = None;
+    }
+
+    fn render_hidden_folders(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let mut list = v_flex()
+            .child(Self::section_note("Verborgen mappen", "Verberg mappen in de projectboom. **/build verbergt elke map met de naam build.", cx))
+            .child(div().pb_2().text_sm().text_color(theme.muted_foreground).child(format!("Project: {}", self.project.name)));
+        for (i, rule) in self.settings.folder_rules(&self.project).iter().cloned().enumerate() {
+            let detail = match &rule { FolderRule::Folder(_) => "Map", FolderRule::Pattern(_) => "Patroon" };
+            let title = rule.value().to_owned();
+            let remove = Button::new(("hidden-remove", i)).ghost().small().icon(IconName::Close).tooltip("Regel verwijderen")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let project = this.project.clone();
+                    this.update_settings(window, cx, |s| s.remove_folder_rule(&project, &rule));
+                }));
+            list = list.child(self.item_row(Lucide::Folder, title, detail.into(), remove, cx));
+        }
+        list.child(h_flex().gap_2().items_center()
+            .child(div().flex_1().min_w_0().child(Input::new(&self.folder_pattern_input).small()))
+            .child(Button::new("hidden-add").small().outline().label("Patroon toevoegen")
+                .disabled(self.folder_pattern_input.read(cx).value().trim().is_empty())
+                .on_click(cx.listener(|this, _, window, cx| this.add_folder_pattern(window, cx)))))
+            .when_some(self.folder_pattern_error, |d, error| d.child(div().pt_1().text_sm().text_color(theme.danger).child(error)))
     }
 
     fn render_project_folders(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -144,8 +358,16 @@ impl KitApp {
             names.truncate(4);
             let detail = if more > 0 { format!("{} +{more}", names.join(", ")) } else { names.join(", ") };
             let project = ws.project();
+            let title = ws.name.clone();
+            let startup = Checkbox::new(("ws-startup", i))
+                .label("Open bij opstarten")
+                .checked(ws.open_on_startup)
+                .on_click(cx.listener(move |this, on: &bool, window, cx| {
+                    this.update_settings(window, cx, |s| s.set_workspace_startup(i, &ws, *on));
+                }));
             let controls = h_flex()
                 .gap_1()
+                .child(startup)
                 .child(
                     Button::new(("ws-open", i)).outline().small().label("Open").disabled(project.is_none()).on_click(cx.listener(move |_, _, _, cx| {
                         if let Some(p) = project.clone() {
@@ -158,7 +380,7 @@ impl KitApp {
                     this.workspace_draft = None;
                     this.update_settings(window, cx, |s| _ = s.workspaces.remove(i));
                 })));
-            list = list.child(self.item_row(Lucide::FolderGit2, ws.name.clone(), detail, controls, cx));
+            list = list.child(self.item_row(Lucide::FolderGit2, title, detail, controls, cx));
         }
         if editing == Some(None) {
             list = list.child(self.render_draft(cx));
@@ -181,26 +403,26 @@ impl KitApp {
     fn render_draft(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(draft) = &self.workspace_draft else { return div().into_any_element() };
         let ui = cx.theme();
-        let (border, muted) = (ui.border, ui.muted_foreground);
+        let (border, muted, danger) = (ui.border, ui.muted_foreground, ui.danger);
         let mut groups: Vec<(String, Vec<PathBuf>)> =
             self.settings.project_folders.iter().map(|f| (home_relative(f), repos_in(f))).filter(|(_, r)| !r.is_empty()).collect();
         // Chosen repos outside every project folder stay visible, so saving keeps them.
         let listed: BTreeSet<&PathBuf> = groups.iter().flat_map(|(_, r)| r).collect();
-        let others: Vec<PathBuf> = draft.repos.iter().filter(|r| !listed.contains(r)).cloned().collect();
+        let others: Vec<PathBuf> = draft.layout.repos.iter().filter(|r| !listed.contains(r)).cloned().collect();
         if !others.is_empty() {
             groups.push(("Andere".into(), others));
         }
 
-        let mut body = v_flex().gap_4().child(Input::new(&draft.name).small());
+        let mut body = v_flex().gap_4().child(Input::new(&draft.name).small()).child(self.render_group_editor(draft, cx));
         if groups.is_empty() {
             body = body.child(div().text_sm().text_color(muted).child("Voeg eerst een projectmap toe; hier verschijnen dan de repos erin."));
         }
         for (g, (label, repos)) in groups.into_iter().enumerate() {
-            let all_on = repos.iter().all(|r| draft.repos.contains(r));
+            let all_on = repos.iter().all(|r| draft.layout.repos.contains(r));
             let toggle_all = repos.clone();
             let mut grid = h_flex().flex_wrap().gap_y_1();
             for (j, repo) in repos.into_iter().enumerate() {
-                let checked = draft.repos.contains(&repo);
+                let checked = draft.layout.repos.contains(&repo);
                 let this = cx.entity().downgrade();
                 grid = grid.child(
                     div().w(relative(1. / 3.)).pr_2().child(Checkbox::new(("repo", g * 10_000 + j)).label(repo_name(&repo)).checked(checked).on_click(
@@ -225,8 +447,19 @@ impl KitApp {
                     .child(grid),
             );
         }
-        let can_save = !draft.repos.is_empty() && !draft.name.read(cx).value().trim().is_empty();
-        let count = draft.repos.len();
+        let mut names = BTreeSet::new();
+        let valid_names = draft.groups.iter().all(|g| {
+            let name = g.name.read(cx).value().trim().to_owned();
+            !name.is_empty() && names.insert(name)
+        });
+        if !valid_names {
+            body = body.child(div().text_sm().text_color(danger).child("Geef elke groep een eigen naam."));
+        }
+        if draft.conflict {
+            body = body.child(div().text_sm().text_color(danger).child("De workspace is elders gewijzigd. Annuleer en open de editor opnieuw."));
+        }
+        let can_save = !draft.conflict && valid_names && !draft.layout.repos.is_empty() && !draft.name.read(cx).value().trim().is_empty();
+        let count = draft.layout.repos.len();
         body = body.child(
             h_flex()
                 .gap_2()
