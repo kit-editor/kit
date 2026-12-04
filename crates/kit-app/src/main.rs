@@ -10,7 +10,7 @@ mod tree;
 use gpui_kit::*;
 
 // Lucide icons beyond GPUI Kit's default 101, embedded on top of its `Assets`.
-gpui_kit::assets::icon_assets!(ExtraIcons, [FolderTree, Clock, SunMoon, Keyboard, CircleUser, Minus, Plus, Search, ArrowLeft]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [FolderTree, Clock, SunMoon, Keyboard, CircleUser, Minus, Plus, Search, ArrowLeft, X]);
 
 struct AppAssets;
 
@@ -50,6 +50,9 @@ actions!(
         ToggleSidebar,
         ToggleResults,
         OpenSettings,
+        CloseTab,
+        NextTab,
+        PrevTab,
     ]
 );
 
@@ -95,6 +98,12 @@ fn bind_keys(cx: &mut App) {
         bindings.push(KeyBinding::new("cmd-1", ToggleSidebar, ctx));
         bindings.push(KeyBinding::new("cmd-3", ToggleResults, ctx));
         bindings.push(KeyBinding::new("cmd-,", OpenSettings, ctx));
+        // IntelliJ (macOS) editor tabs.
+        bindings.push(KeyBinding::new("cmd-w", CloseTab, ctx));
+        bindings.push(KeyBinding::new("cmd-shift-]", NextTab, ctx));
+        bindings.push(KeyBinding::new("cmd-shift-[", PrevTab, ctx));
+        bindings.push(KeyBinding::new("ctrl-right", NextTab, ctx));
+        bindings.push(KeyBinding::new("ctrl-left", PrevTab, ctx));
     }
     cx.bind_keys(bindings);
 }

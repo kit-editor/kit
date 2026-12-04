@@ -25,6 +25,8 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Implementaties", "⌥⌘B"),
     ("Find usages", "⌥F7"),
     ("Terug / vooruit", "⌘[  ·  ⌘]"),
+    ("Tab sluiten", "⌘W  ·  middelklik"),
+    ("Volgende / vorige tab", "⌘⇧]  ·  ⌘⇧["),
     ("Zijbalk", "⌘1"),
     ("Resultatenpaneel", "⌘3"),
     ("Instellingen", "⌘,"),
@@ -52,16 +54,22 @@ impl KitApp {
         let rail_button = |id: &'static str, icon: Lucide, on: bool| {
             Button::new(id).ghost().icon(Icon::new(icon)).selected(on)
         };
-        v_flex()
-            .w(RAIL_W)
+        // The top strip under the traffic lights has no divider: the toolbar line runs across
+        // it, and the rail's own border starts below.
+        let strip = self
+            .drag_region("rail-bar")
+            .h(TOOLBAR_H)
+            .w_full()
             .flex_none()
-            .h_full()
+            .when(!self.settings_open, |d| d.border_b_1().border_color(theme.border));
+        let rail = v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .items_center()
-            .bg(theme.sidebar)
+            .pt_2()
             .border_r_1()
             .border_color(theme.border)
-            // The traffic lights sit over this strip.
-            .child(self.drag_region("rail-bar").h(TOOLBAR_H).w_full().flex_none())
             .child(
                 v_flex()
                     .gap_1()
@@ -105,7 +113,8 @@ impl KitApp {
                             cx.notify();
                         })),
                 ),
-            )
+            );
+        v_flex().w(RAIL_W).flex_none().h_full().bg(theme.sidebar).child(strip).child(rail)
     }
 
     pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

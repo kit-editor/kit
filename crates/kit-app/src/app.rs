@@ -7,17 +7,18 @@ use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::input::{Editor, EditorState, Point, RopeExt};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tree::{TreeState, tree};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme, Disableable as _, IconName, InteractiveElementExt as _, Selectable as _, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use kit_index::{Conf, DeclId, FileId, Index, Target, UsageKind};
 mod settings_view;
+mod tabs;
 
 use crate::icons;
 use crate::settings::{ColorMode, Settings};
 use settings_view::{RAIL_W, SettingsPage};
+use tabs::Tab;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -56,8 +57,9 @@ pub struct KitApp {
     focus_handle: FocusHandle,
     index: Option<Arc<Index>>,
     index_time: Duration,
-    shared: Rc<RefCell<Shared>>,
-    editor: Entity<EditorState>,
+    tabs: Vec<Tab>,
+    active: Option<usize>,
+    tab_scroll: ScrollHandle,
     tree_state: Entity<TreeState>,
     tree_icons: Rc<HashMap<SharedString, &'static str>>,
     tree_files: Rc<HashMap<SharedString, FileId>>,
@@ -65,7 +67,6 @@ pub struct KitApp {
     palette_mode: Mode,
     palette_entries: Vec<palette::Entry>,
     palette_open: bool,
-    current: Option<FileId>,
     back: Vec<Loc>,
     forward: Vec<Loc>,
     recent: Vec<FileId>,
@@ -78,23 +79,23 @@ pub struct KitApp {
     settings_open: bool,
     settings_page: SettingsPage,
     _appearance: Subscription,
-    status: SharedString,
+    /// Short-lived message at the bottom of the code view.
+    toast: Option<SharedString>,
+    _toast_task: Task<()>,
+    index_error: Option<SharedString>,
     _index_task: Task<()>,
     _usages_task: Task<()>,
 }
 
-const WELCOME: &str = "\
-// Kit — indexeren…
-//
-//   ⌘O  / ⌘N        ga naar class
-//   ⌘⇧O / ⌘⇧N       ga naar bestand
-//   ⌥⌘O             ga naar symbool
-//   ⌘E  / ⌘⇧E       recente bestanden
-//   ⌘-klik / ⌘B     ga naar definitie (op een declaratie: usages)
-//   ⌥⌘B             implementaties
-//   ⌥F7             find usages
-//   ⌘[  / ⌘]        terug / vooruit
-";
+/// Shown when no file is open.
+const EMPTY_HINTS: &[(&str, &str)] = &[
+    ("Ga naar class", "⌘O"),
+    ("Ga naar bestand", "⌘⇧O"),
+    ("Recente bestanden", "⌘E"),
+    ("Ga naar definitie", "⌘B / ⌘-klik"),
+    ("Find usages", "⌥F7"),
+    ("Instellingen", "⌘,"),
+];
 
 impl KitApp {
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -106,36 +107,9 @@ impl KitApp {
                 this.settings.apply(window, cx);
             }
         });
-        let shared = Rc::new(RefCell::new(Shared::default()));
-        let editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language("kotlin")
-                .line_number(true)
-                .folding(true)
-                .soft_wrap(false)
-                .default_value(WELCOME)
-        });
-
-        let owner = cx.weak_entity();
-        let provider = Rc::new(KitDefinitions(shared.clone()));
-        editor.update(cx, |state, cx| {
-            state.lsp_mut().definition_provider = Some(provider);
-            state.lsp_mut().show_document = Some(Rc::new(move |params, window, cx| {
-                let Some((row, col)) = parse_origin(&params.uri) else {
-                    return false;
-                };
-                // Runs inside the editor's update: navigate once it has released its lease.
-                let owner = owner.clone();
-                window.defer(cx, move |window, cx| {
-                    _ = owner.update(cx, |this, cx| this.navigate_from(row, col, window, cx));
-                });
-                true
-            }));
-            cx.notify();
-        });
-
-        let focus = editor.focus_handle(cx);
-        window.defer(cx, move |window, cx| focus.focus(window, cx));
+        let focus = cx.focus_handle();
+        let f = focus.clone();
+        window.defer(cx, move |window, cx| f.focus(window, cx));
 
         let tree_state = cx.new(|cx| TreeState::new(cx));
         let palette = cx.new(|cx| CommandState::new(window, cx));
@@ -153,11 +127,12 @@ impl KitApp {
 
         Self {
             root,
-            focus_handle: cx.focus_handle(),
+            focus_handle: focus,
             index: None,
             index_time: Duration::ZERO,
-            shared,
-            editor,
+            tabs: Vec::new(),
+            active: None,
+            tab_scroll: ScrollHandle::new(),
             tree_state,
             tree_icons: Rc::default(),
             tree_files: Rc::default(),
@@ -165,7 +140,6 @@ impl KitApp {
             palette_mode: Mode::Class,
             palette_entries: Vec::new(),
             palette_open: false,
-            current: None,
             back: Vec::new(),
             forward: Vec::new(),
             recent: Vec::new(),
@@ -178,7 +152,9 @@ impl KitApp {
             settings_open: std::env::var("KIT_PAGE").is_ok_and(|p| p == "settings" || p == "shortcuts"),
             settings_page: if std::env::var("KIT_PAGE").is_ok_and(|p| p == "shortcuts") { SettingsPage::Shortcuts } else { SettingsPage::default() },
             _appearance: appearance,
-            status: "indexeren…".into(),
+            toast: None,
+            _toast_task: Task::ready(()),
+            index_error: None,
             _index_task: index_task,
             _usages_task: Task::ready(()),
         }
@@ -192,22 +168,18 @@ impl KitApp {
                 self.tree_icons = Rc::new(tree.icons);
                 self.tree_files = Rc::new(tree.files);
                 self.tree_state.update(cx, |t, cx| t.set_items(tree.items, cx));
-                self.shared.borrow_mut().index = Some(index.clone());
                 self.index = Some(index);
                 self.index_time = took;
-                self.status = "klaar — ⌘O om een class te zoeken".into();
-                let welcome = WELCOME.replace("indexeren…", "klaar");
-                self.editor.update(cx, |st, cx| st.set_value(welcome, window, cx));
-                // Development aid: KIT_OPEN=path:line opens a file right after indexing.
-                if let Some((path, line)) = std::env::var("KIT_OPEN").ok().and_then(|v| {
-                    let (p, l) = v.rsplit_once(':')?;
-                    Some((p.to_string(), l.parse::<u32>().ok()?))
-                }) && let Some(&file) = self.tree_files.get(&SharedString::from(path))
-                {
-                    self.jump(Loc { file, line: line.saturating_sub(1), col: 0 }, window, cx);
+                // Development aid: KIT_OPEN=path:line[,path:line…] opens files right after indexing.
+                for spec in std::env::var("KIT_OPEN").unwrap_or_default().split(',') {
+                    let Some((path, line)) = spec.rsplit_once(':') else { continue };
+                    let Ok(line) = line.parse::<u32>() else { continue };
+                    if let Some(&file) = self.tree_files.get(&SharedString::from(path.to_string())) {
+                        self.jump(Loc { file, line: line.saturating_sub(1), col: 0 }, window, cx);
+                    }
                 }
             }
-            Err(e) => self.status = format!("indexeren mislukt: {e}").into(),
+            Err(e) => self.index_error = Some(format!("indexeren mislukt: {e}").into()),
         }
         cx.notify();
     }
@@ -215,8 +187,9 @@ impl KitApp {
     // ── navigation ────────────────────────────────────────────────────────────
 
     fn cursor_loc(&self, cx: &App) -> Option<Loc> {
-        let file = self.current?;
-        let st = self.editor.read(cx);
+        let tab = self.active_tab()?;
+        let file = tab.file;
+        let st = tab.editor.read(cx);
         let p = st.text().offset_to_point(st.cursor());
         Some(Loc { file, line: p.row as u32, col: p.column as u32 })
     }
@@ -236,41 +209,12 @@ impl KitApp {
     }
 
     fn open_location(&mut self, loc: Loc, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_open = false;
         if std::env::var_os("KIT_DEBUG").is_some() {
             eprintln!("open_location {loc:?}");
         }
-        let Some(index) = self.index.clone() else { return };
-        if self.current != Some(loc.file) {
-            let path = index.abs_path(loc.file);
-            let src = match std::fs::read_to_string(&path) {
-                Ok(s) => s,
-                Err(e) => {
-                    self.status = format!("kan {} niet lezen: {e}", path.display()).into();
-                    cx.notify();
-                    return;
-                }
-            };
-            let lang = highlighter_for(&path);
-            let value = src.clone();
-            self.editor.update(cx, |st, cx| {
-                st.set_highlighter(lang, cx);
-                st.set_value(value, window, cx);
-            });
-            self.shared.borrow_mut().current = index.ctx_from_source(loc.file, src);
-            self.current = Some(loc.file);
-            self.recent.retain(|&f| f != loc.file);
-            self.recent.push(loc.file);
-
-            let id: SharedString = index.files[loc.file as usize].path.to_string_lossy().to_string().into();
-            self.tree_state.update(cx, |t, cx| {
-                t.reveal_item(&id, ScrollStrategy::Center, cx);
-                if let Some(ix) = t.index_of(&id) {
-                    t.set_selected_index(Some(ix), cx);
-                }
-            });
-        }
-        self.editor.update(cx, |st, cx| {
+        let Some(ix) = self.ensure_tab(loc.file, window, cx) else { return };
+        self.activate_tab(ix, window, cx);
+        self.tabs[ix].editor.update(cx, |st, cx| {
             let text = st.text().clone();
             let offset = text.point_to_offset(Point::new(loc.line as usize, loc.col as usize));
             st.set_cursor_position(text.offset_to_position(offset), window, cx);
@@ -281,8 +225,10 @@ impl KitApp {
     /// ⌘-click / ⌘B at a 0-based row / byte column of the open file.
     fn navigate_from(&mut self, row: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index.clone() else { return };
-        let Some(file) = self.current else { return };
-        let Some(res) = self.shared.borrow().resolve(row, col) else {
+        let Some(tab) = self.active_tab() else { return };
+        let file = tab.file;
+        let resolved = tab.shared.borrow().resolve(row, col);
+        let Some(res) = resolved else {
             self.flash("geen symbool onder de cursor", cx);
             return;
         };
@@ -330,7 +276,8 @@ impl KitApp {
     /// The declaration the cursor is on or refers to.
     fn decl_at_cursor(&mut self, cx: &mut Context<Self>) -> Option<DeclId> {
         let loc = self.cursor_loc(cx)?;
-        let Some(res) = self.shared.borrow().resolve(loc.line, loc.col) else {
+        let resolved = self.active_tab()?.shared.borrow().resolve(loc.line, loc.col);
+        let Some(res) = resolved else {
             self.flash("geen symbool onder de cursor", cx);
             return None;
         };
@@ -483,8 +430,15 @@ impl KitApp {
     }
 
     fn flash(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.status = msg.into();
+        self.toast = Some(msg.into());
         cx.notify();
+        self._toast_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(2800)).await;
+            _ = this.update(cx, |this, cx| {
+                this.toast = None;
+                cx.notify();
+            });
+        });
     }
 
     // ── palette ───────────────────────────────────────────────────────────────
@@ -713,11 +667,13 @@ impl KitApp {
             })
     }
 
-    /// Sidebar toggle + back / forward, right of the traffic lights.
-    fn render_nav_buttons(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Sidebar toggle right of the traffic lights, then back / forward. `spread` (in the
+    /// sidebar) pushes back / forward to its right edge, like Codex.
+    fn render_nav_buttons(&self, spread: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lights = if window.is_fullscreen() { px(6.) } else { TRAFFIC_LIGHTS_W - RAIL_W };
         h_flex()
-            .flex_none()
+            .when(spread, |d| d.flex_1().pr_2())
+            .when(!spread, |d| d.flex_none())
             .pl(lights)
             .gap_0p5()
             .child(
@@ -731,6 +687,7 @@ impl KitApp {
                         cx.notify();
                     })),
             )
+            .when(spread, |d| d.child(div().flex_1()))
             .child(
                 Button::new("nav-back")
                     .ghost()
@@ -753,15 +710,15 @@ impl KitApp {
 
     /// Top of the sidebar: room for the traffic lights, the nav buttons, then a search row.
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let nav = self.render_nav_buttons(window, cx);
+        let nav = self.render_nav_buttons(true, window, cx);
         let tree = self.render_tree(cx);
         let theme = cx.theme();
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(self.drag_region("sidebar-bar").h(TOOLBAR_H).flex_none().flex().items_center().child(nav))
+            .child(self.drag_region("sidebar-bar").h(TOOLBAR_H).flex_none().flex().items_center().border_b_1().border_color(theme.border).child(nav))
             .child(
-                div().px_2().pb_2().flex_none().child(
+                div().px_2().py_2().flex_none().child(
                     h_flex()
                         .id("sidebar-search")
                         .h(px(30.))
@@ -783,7 +740,7 @@ impl KitApp {
 
     /// Main toolbar: breadcrumb (project / repo / module / file) and panel toggles.
     fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let nav = (!self.sidebar_open).then(|| self.render_nav_buttons(window, cx));
+        let nav = (!self.sidebar_open).then(|| self.render_nav_buttons(false, window, cx));
         let crumbs = self.breadcrumb(cx);
         let results_open = self.results_open;
         let theme = cx.theme();
@@ -832,7 +789,7 @@ impl KitApp {
         let project = self.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let folder = |cx: &App| gpui_kit::component::Icon::new(IconName::Folder).small().text_color(cx.theme().muted_foreground).into_any_element();
         let mut out: Vec<(AnyElement, SharedString)> = vec![(folder(cx), project.into())];
-        let (Some(index), Some(f)) = (&self.index, self.current) else { return out };
+        let (Some(index), Some(f)) = (&self.index, self.current()) else { return out };
         let path = index.files[f as usize].path.to_string_lossy().to_string();
         let parts: Vec<&str> = path.split('/').collect();
         if parts.len() > 1 {
@@ -852,25 +809,58 @@ impl KitApp {
         out
     }
 
-    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// No file open: the main shortcuts, like IntelliJ's empty editor, plus index stats.
+    fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let stats = match &self.index {
-            Some(i) => format!(
+        let muted = theme.muted_foreground;
+        let stats: SharedString = match (&self.index, &self.index_error) {
+            (_, Some(e)) => e.clone(),
+            (Some(i), _) => format!(
                 "{} bestanden · {} declaraties · geïndexeerd in {:.2} s",
                 i.files.len(),
                 i.decls.len(),
                 self.index_time.as_secs_f64()
-            ),
-            None => "indexeren…".to_string(),
+            )
+            .into(),
+            (None, _) => "indexeren…".into(),
         };
-        let pos = self
-            .cursor_loc(cx)
-            .map(|l| format!("{}:{}", l.line + 1, l.col + 1))
-            .unwrap_or_default();
-        StatusBar::new()
-            .left(div().text_xs().text_color(theme.muted_foreground).child(stats))
-            .left(div().text_xs().child(self.status.clone()))
-            .right(div().text_xs().text_color(theme.muted_foreground).child(pos))
+        let mut hints = v_flex().gap_2();
+        for (label, keys) in EMPTY_HINTS {
+            hints = hints.child(
+                h_flex()
+                    .gap_6()
+                    .child(div().w(px(160.)).text_right().text_color(muted).child(*label))
+                    .child(div().font_family(theme.mono_font_family.clone()).child(*keys)),
+            );
+        }
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_8()
+            .text_sm()
+            .child(hints)
+            .child(div().text_xs().text_color(muted).child(stats))
+    }
+
+    fn render_toast(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let msg = self.toast.clone()?;
+        let theme = cx.theme();
+        Some(
+            h_flex().absolute().bottom_4().left_0().right_0().justify_center().child(
+                div()
+                    .px_3()
+                    .py_1p5()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .text_color(theme.popover_foreground)
+                    .text_sm()
+                    .shadow_md()
+                    .child(msg),
+            ),
+        )
     }
 }
 
@@ -922,22 +912,28 @@ impl Render for KitApp {
         let toolbar = self.render_toolbar(window, cx);
         let sidebar = self.sidebar_open.then(|| self.render_sidebar(window, cx));
         let results = self.render_results(cx);
-        let status = self.render_status(cx);
+        let tab_bar = self.render_tab_bar(cx);
+        let toast = self.render_toast(cx);
+        let body = match self.active_tab() {
+            Some(tab) => {
+                let theme = cx.theme();
+                Editor::new(&tab.editor)
+                    .readonly(true)
+                    .bordered(false)
+                    .p_0()
+                    .h(relative(1.))
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(theme.mono_font_size)
+                    .into_any_element()
+            }
+            None => self.render_empty(cx).into_any_element(),
+        };
         let theme = cx.theme();
         let code = v_flex()
             .size_full()
             .child(toolbar)
-            .child(
-                div().flex_1().min_h_0().child(
-                    Editor::new(&self.editor)
-                        .readonly(true)
-                        .bordered(false)
-                        .p_0()
-                        .h(relative(1.))
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(theme.mono_font_size),
-                ),
-            )
+            .children(tab_bar)
+            .child(div().relative().flex_1().min_h_0().child(body).children(toast))
             .children(results);
 
         let main = match (settings, sidebar) {
@@ -971,7 +967,9 @@ impl Render for KitApp {
             .on_action(cx.listener(Self::toggle_results))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::prev_tab))
             .child(h_flex().flex_1().min_h_0().child(rail).child(div().flex_1().min_w_0().h_full().child(main)))
-            .when(!self.settings_open, |d| d.child(status))
     }
 }

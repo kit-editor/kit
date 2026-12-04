@@ -41,6 +41,8 @@ scripts/kit ~/projects/marcando-platform   # opent een map in Kit.app
 
 Zonder map (bv. vanuit Finder of het Dock) vraagt Kit welke map het moet openen.
 
+Elk bestand opent in een tab (max. 10, zoals IntelliJ; de langst niet bekeken tab sluit eerst). Per tab blijven scrollpositie en cursor bewaard.
+
 | Toets | Actie |
 |---|---|
 | ⌘O / ⌘N | ga naar class |
@@ -51,6 +53,8 @@ Zonder map (bv. vanuit Finder of het Dock) vraagt Kit welke map het moet openen.
 | ⌥⌘B | implementaties / overrides |
 | ⌥F7 | find usages |
 | ⌘[ / ⌘] (of ⌥⌘← / ⌥⌘→) | terug / vooruit |
+| ⌘W / middelklik | tab sluiten |
+| ⌘⇧] / ⌘⇧[ (of ⌃→ / ⌃←) | volgende / vorige tab |
 | ⌘1 | zijbalk aan/uit |
 | ⌘3 | resultatenpaneel aan/uit |
 | ⌘, (of het profiel-icoon linksonder) | instellingen |
@@ -58,7 +62,7 @@ Zonder map (bv. vanuit Finder of het Dock) vraagt Kit welke map het moet openen.
 
 Instellingen (kleurmodus systeem/licht/donker, lettergrootte code) staan in `~/Library/Application Support/Kit/settings.json`.
 
-`KIT_DEBUG=1` logt navigatie naar stderr; `KIT_OPEN=pad:regel` opent na het indexeren meteen een bestand; `KIT_SETTINGS=bestand` gebruikt een ander settings-bestand; `KIT_PAGE=settings|shortcuts` start op die instellingenpagina.
+`KIT_DEBUG=1` logt navigatie naar stderr; `KIT_OPEN=pad:regel[,pad:regel…]` opent na het indexeren meteen die bestanden in tabs; `KIT_SETTINGS=bestand` gebruikt een ander settings-bestand; `KIT_PAGE=settings|shortcuts` start op die instellingenpagina.
 
 Iconen: JetBrains IntelliJ "New UI"-iconen (Apache-2.0), vastgepind op één intellij-community-commit via `scripts/fetch_icons.sh`.
 
