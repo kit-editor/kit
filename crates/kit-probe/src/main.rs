@@ -1,4 +1,4 @@
-//! valk-probe <root> [command args...]
+//! kit-probe <root> [command args...]
 //! Without a command: index once, then read commands from stdin (to time warm queries).
 //!
 //! Commands:
@@ -14,14 +14,14 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use valk_index::{Conf, Index, Scope, Target, UsageKind};
+use kit_index::{Conf, Index, Scope, Target, UsageKind};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
-    let root = PathBuf::from(args.next().expect("usage: valk-probe <root> [command args...]"));
+    let root = PathBuf::from(args.next().expect("usage: kit-probe <root> [command args...]"));
     let rest: Vec<String> = args.collect();
     let t = Instant::now();
     let idx = Index::build(&root)?;
@@ -53,13 +53,13 @@ fn run(idx: &Index, parts: &[String]) {
         "stats" => stats(idx),
         "class" | "symbol" => {
             let scope = if parts[0] == "class" { Scope::Types } else { Scope::Symbols };
-            for (d, score) in valk_index::fuzzy(idx, arg, scope, 15) {
+            for (d, score) in kit_index::fuzzy(idx, arg, scope, 15) {
                 let dd = idx.decl(d);
                 println!("  {:<10} {:<40} {:>4}  {}", dd.kind.label(), dd.name, score, idx.loc(d));
             }
         }
         "file" => {
-            for (f, _) in valk_index::fuzzy_files(idx, arg, 15) {
+            for (f, _) in kit_index::fuzzy_files(idx, arg, 15) {
                 println!("  {}", idx.files[f as usize].path.display());
             }
         }

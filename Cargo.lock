@@ -138,6 +138,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "kit-index"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ignore",
+ "nucleo-matcher",
+ "rayon",
+ "tree-sitter",
+ "tree-sitter-java",
+ "tree-sitter-kotlin-sg",
+ "tree-sitter-typescript",
+]
+
+[[package]]
+name = "kit-probe"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "kit-index",
+ "mimalloc",
+]
+
+[[package]]
 name = "kotlin-grammar-check"
 version = "0.1.0"
 dependencies = [
@@ -401,29 +424,6 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
-
-[[package]]
-name = "valk-index"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ignore",
- "nucleo-matcher",
- "rayon",
- "tree-sitter",
- "tree-sitter-java",
- "tree-sitter-kotlin-sg",
- "tree-sitter-typescript",
-]
-
-[[package]]
-name = "valk-probe"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "mimalloc",
- "valk-index",
-]
 
 [[package]]
 name = "walkdir"

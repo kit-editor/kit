@@ -7,7 +7,7 @@ Terugvaloptie: SwiftUI + AppKit. Vangnet: de eigen index als LSP in Zed.
 
 ## 2026-12-04 — Prioriteit: overzicht en navigatie, niet diffs
 
-Diffs bekijkt het team in Claude Code, Codex en T3. Valk is er om **de hele codebase te lezen en snel te navigeren**, zoals in IntelliJ:
+Diffs bekijkt het team in Claude Code, Codex en T3. Kit is er om **de hele codebase te lezen en snel te navigeren**, zoals in IntelliJ:
 
 | Must-have (v1) | Shortcut (IntelliJ-preset, configureerbaar) |
 |---|---|
@@ -33,3 +33,11 @@ Let op: beide crates exporteren hetzelfde C-symbool `tree_sitter_kotlin`, dus ze
 ## 2026-12-04 — Eén worktree per index
 
 Linked git-worktrees (een `.git`-*bestand*) worden nooit in de index van een andere checkout gemengd. Anders verschijnt elke class dubbel en springt navigatie naar de verkeerde checkout. Wisselen van worktree = wisselen van index (gedeelde parse-cache op content-hash komt later).
+
+## 2026-12-04 — Naam: Kit
+
+**Kit**, te lezen als **K**otlin · **i**ndex · **T**ypeScript, met een knipoog naar de pratende auto uit de jaren 80.
+Logo: een K opgebouwd uit horizontale lichtsegmenten (coderegels / LED's) in de Kotlin-gradient (paars → magenta → oranje), een rode scanner-lightbar en een synthwave-raster (`assets/logo.svg`, woordmerk `assets/wordmark.svg`).
+Bewust níet gebruikt: de naam KITT, de auto, het Knight Rider-lettertype of -logo, en het Kotlin-logo zelf (alleen de kleuren).
+Bekend nadeel: verwarring met de UI-library "GPUI Kit".
+Verworpen concepten: `assets/concepts/`. Werknaam "Valk": `assets/archive/`.

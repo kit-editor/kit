@@ -1,6 +1,9 @@
-<p align="center"><img src="assets/logo.png" width="160" alt="Valk logo"></p>
+<p align="center"><img src="assets/logo.png" width="140" alt="Kit app icon"></p>
+<p align="center"><img src="assets/wordmark.svg" width="360" alt="Kit"></p>
 
-# Valk
+# Kit
+
+*Kotlin · index · TypeScript*
 
 **Een snelle, native code-browser om agent-werk te lezen, te navigeren en te reviewen.** Voor Kotlin/Java, TypeScript/Vue en HTML/CSS, zonder JVM en zonder Electron.
 
@@ -32,7 +35,7 @@ Rust · GPUI + GPUI Kit · tree-sitter + eigen resolver · optionele SCIP-index 
 ## Probe uitproberen
 
 ```sh
-cargo build --release -p valk-probe
-target/release/valk-probe <repo> stats
-target/release/valk-probe <repo>            # REPL: class Foo · file foo · impls Foo · usages Foo · def path:line:col
+cargo build --release -p kit-probe
+target/release/kit-probe <repo> stats
+target/release/kit-probe <repo>            # REPL: class Foo · file foo · impls Foo · usages Foo · def path:line:col
 ```

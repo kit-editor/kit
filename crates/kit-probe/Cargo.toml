@@ -1,11 +1,11 @@
 [package]
-name = "valk-probe"
-description = "CLI spike for valk-index: measure parse quality and query latency"
+name = "kit-probe"
+description = "CLI spike for kit-index: measure parse quality and query latency"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 
 [dependencies]
-valk-index = { path = "../valk-index" }
+kit-index = { path = "../kit-index" }
 anyhow.workspace = true
 mimalloc.workspace = true

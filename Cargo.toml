@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # kotlin-grammar-check needs exactly one grammar feature; build it explicitly.
-default-members = ["crates/valk-index", "crates/valk-probe"]
+default-members = ["crates/kit-index", "crates/kit-probe"]
 
 [workspace.package]
 edition = "2024"

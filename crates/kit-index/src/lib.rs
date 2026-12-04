@@ -1,4 +1,4 @@
-//! valk-index: JVM-free code index for Kotlin, Java, TypeScript and Vue.
+//! kit-index: JVM-free code index for Kotlin, Java, TypeScript and Vue.
 //!
 //! Tree-sitter extracts declarations, imports and supertypes per file. A heuristic
 //! resolver (imports → same package → wildcard → global name) answers
@@ -403,7 +403,7 @@ impl Index {
 pub use extract::count_errors;
 pub use search::{fuzzy, fuzzy_files, Scope};
 
-/// The Kotlin grammar valk-index is built with.
+/// The Kotlin grammar kit-index is built with.
 pub fn kotlin_language() -> tree_sitter::Language {
     extract::language(Lang::Kotlin)
 }

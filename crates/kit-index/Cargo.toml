@@ -1,5 +1,5 @@
 [package]
-name = "valk-index"
+name = "kit-index"
 edition.workspace = true
 license.workspace = true
 version.workspace = true

@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Valk</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1B2333"/>
+      <stop offset="1" stop-color="#0B0F17"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#F59E0B"/>
+      <stop offset="1" stop-color="#FBBF24"/>
+    </linearGradient>
+  </defs>
+
+  <!-- app tile -->
+  <rect x="0" y="0" width="1024" height="1024" rx="228" fill="url(#bg)"/>
+
+  <!-- wing: indented code lines swept back like a falcon in a stoop -->
+  <g fill="#94A3B8">
+    <rect x="176" y="262" width="236" height="52" rx="26" opacity="0.45"/>
+    <rect x="236" y="354" width="300" height="52" rx="26" opacity="0.65"/>
+    <rect x="296" y="538" width="300" height="52" rx="26" opacity="0.65"/>
+    <rect x="356" y="630" width="196" height="52" rx="26" opacity="0.45"/>
+    <rect x="416" y="722" width="104" height="52" rx="26" opacity="0.3"/>
+  </g>
+
+  <!-- the line being followed (go to definition) -->
+  <rect x="236" y="446" width="420" height="52" rx="26" fill="url(#amber)"/>
+
+  <!-- falcon head with hooked beak at the end of the line -->
+  <path d="M 600 446
+           C 640 420, 668 380, 724 370
+           C 784 360, 840 392, 868 440
+           C 880 462, 878 488, 862 512
+           C 856 494, 846 482, 828 478
+           C 818 506, 796 528, 760 540
+           C 712 554, 660 530, 628 498
+           L 600 498 Z"
+        fill="url(#amber)"/>
+  <!-- eye + falcon malar stripe -->
+  <path d="M 730 430 C 720 470, 722 500, 736 530 C 748 500, 752 470, 748 432 Z" fill="#0B0F17" opacity="0.85"/>
+  <circle cx="752" cy="428" r="24" fill="#0B0F17"/>
+  <circle cx="759" cy="420" r="8" fill="#FDE68A"/>
+</svg>

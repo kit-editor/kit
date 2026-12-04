@@ -1,4 +1,4 @@
-# Valk — onderzoek & architectuurvoorstel
+# Kit — onderzoek (werknaam toen: Valk) & architectuurvoorstel
 
 *Status: onderzoek, 4 december 2026. Gebaseerd op eigen research + een onafhankelijke second opinion van GPT-6.2 Astra (xhigh), daarna geverifieerd op GitHub.*
 
@@ -104,22 +104,22 @@ Java ↔ Kotlin interop werkt in dezelfde index: beide talen schrijven FQN's in 
 ## 4. Architectuur
 
 ```
-valk/
+kit/
 ├─ crates/
-│  ├─ valk-app        GPUI-app: vensters, tabs, keymap, command palette
-│  ├─ valk-viewer     read-only code view (op GPUI Kit editor), gutter, annotaties
-│  ├─ valk-syntax     tree-sitter grammars + highlight/injection queries per taal
-│  ├─ valk-index      symbol extraction, resolver, usages, hiërarchie, SQLite-cache
-│  ├─ valk-scip       SCIP-import (laag 2)
-│  ├─ valk-search     file walk (ignore), fuzzy (nucleo), full-text (grep-searcher)
-│  ├─ valk-git        worktrees, status, log, branches, blobs (git CLI / gix)
-│  ├─ valk-diff       imara-diff + mapping naar de diff-view
-│  ├─ valk-review     annotaties-model, Markdown-export, T3/clipboard sink
-│  └─ valk-mcp        stdio MCP-server: get_review, list_annotations, open_location
+│  ├─ kit-app        GPUI-app: vensters, tabs, keymap, command palette
+│  ├─ kit-viewer     read-only code view (op GPUI Kit editor), gutter, annotaties
+│  ├─ kit-syntax     tree-sitter grammars + highlight/injection queries per taal
+│  ├─ kit-index      symbol extraction, resolver, usages, hiërarchie, SQLite-cache
+│  ├─ kit-scip       SCIP-import (laag 2)
+│  ├─ kit-search     file walk (ignore), fuzzy (nucleo), full-text (grep-searcher)
+│  ├─ kit-git        worktrees, status, log, branches, blobs (git CLI / gix)
+│  ├─ kit-diff       imara-diff + mapping naar de diff-view
+│  ├─ kit-review     annotaties-model, Markdown-export, T3/clipboard sink
+│  └─ kit-mcp        stdio MCP-server: get_review, list_annotations, open_location
 └─ docs/
 ```
 
-**Strategische hedge:** `valk-index` krijgt ook een dunne **LSP-wrapper** (`valk-lsp`: definition, references, implementation, workspaceSymbol). Dan werkt onze JVM-loze Kotlin-navigatie ook in **Zed** (of Helix/Neovim). Lukt de eigen UI minder goed, dan is het lastigste werk toch niet verloren.
+**Strategische hedge:** `kit-index` krijgt ook een dunne **LSP-wrapper** (`kit-lsp`: definition, references, implementation, workspaceSymbol). Dan werkt onze JVM-loze Kotlin-navigatie ook in **Zed** (of Helix/Neovim). Lukt de eigen UI minder goed, dan is het lastigste werk toch niet verloren.
 
 **Dataflow**
 1. Openen van een map → `ignore`-walk (parallel) → file list naar nucleo (direct zoekbaar, < 100 ms).
@@ -134,8 +134,8 @@ Annotatie-model: `{worktree, commit, path, side (old/new bij diff), line range, 
 
 1. **Copy as prompt** (MVP): alle annotaties als één Markdown-blok op het klembord. Werkt meteen in Claude Code, Codex en T3.
 2. **Send to T3 thread**: via de T3 CLI (`t3 thread send`) naar een gekozen thread.
-3. **MCP-server** (`valk mcp`): agents halen zelf `get_review()` / `list_annotations()` op, en kunnen `open_location()` aanroepen om Valk naar een bestand te laten springen ("toon me wat je veranderd hebt").
-4. Later: `valk://open?path=…&line=…` deep links, zodat agents klikbare referenties kunnen geven.
+3. **MCP-server** (`kit mcp`): agents halen zelf `get_review()` / `list_annotations()` op, en kunnen `open_location()` aanroepen om Kit naar een bestand te laten springen ("toon me wat je veranderd hebt").
+4. Later: `kit://open?path=…&line=…` deep links, zodat agents klikbare referenties kunnen geven.
 
 ## 6. Risico's
 
@@ -155,14 +155,11 @@ Annotatie-model: `{worktree, commit, path, side (old/new bij diff), line range, 
 | **1. Viewer** | Openen van een map, file tree, fuzzy file search, highlighting (Kotlin/Java/TS/Vue/HTML/CSS), tabs, terug/vooruit. | Cold start < 500 ms, bestand open < 50 ms. |
 | **2. Navigatie** | Go to definition, implementations, find usages, symbol search, hiërarchie. SQLite-cache + watcher. | Klikset ≥ 90 %. |
 | **3. Git & review** | Worktree-switcher, status, log, diff (working tree / branch / commit / worktree↔worktree), annotaties, copy-as-prompt. | Een agent-PR van begin tot eind reviewen zonder IntelliJ. |
-| **4. Precisie & agents** | SCIP-import, tsgo on demand, T3-send, MCP-server, `valk-lsp` voor Zed. | |
+| **4. Precisie & agents** | SCIP-import, tsgo on demand, T3-send, MCP-server, `kit-lsp` voor Zed. | |
 
 ## 8. Naam & logo
 
-**Valk** (werknaam). Een valk ziet scherp en duikt in een rechte lijn naar zijn doel, net als *go to definition*. Kort, Nederlandstalig, en `valk .` typt makkelijk als CLI.
-Logo: een vleugel van ingesprongen coderegels. De amberkleurige regel (de referentie die je volgt) loopt uit in een valkenkop met haaksnavel en de typische "traanstreep" onder het oog. Zie `assets/logo.svg`.
-
-Alternatieven die nog openstaan: *Kestrel*, *Lijnvink* (Astra's favoriet: een vink uit coderegels), *Regelvalk*, *Glint*.
+Definitief: **Kit**, zie [decisions.md](decisions.md). De werknaam in dit onderzoek was "Valk"; het oude logo staat in `assets/archive/`.
 
 ## Bronnen
 

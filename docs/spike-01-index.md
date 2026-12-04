@@ -1,11 +1,11 @@
-# Spike 01 — JVM-loze index (`valk-index`)
+# Spike 01 — JVM-loze index (`kit-index`)
 
 *4 december 2026. Corpus: een lokale multi-repo-map met Kotlin/Spring, Java, Vue 3 en TypeScript. Release-build, Apple Silicon.*
 
 ## Wat er gebouwd is
 
-- `crates/valk-index`: walk (`ignore`, parallel) → tree-sitter parse + extractie (rayon) → declaraties, imports, supertypes, woordindex → resolver.
-- `crates/valk-probe`: CLI om te meten (`stats`, `class`, `file`, `symbol`, `impls`, `def`, `usages`, `bench-def`), plus een REPL voor warme queries.
+- `crates/kit-index`: walk (`ignore`, parallel) → tree-sitter parse + extractie (rayon) → declaraties, imports, supertypes, woordindex → resolver.
+- `crates/kit-probe`: CLI om te meten (`stats`, `class`, `file`, `symbol`, `impls`, `def`, `usages`, `bench-def`), plus een REPL voor warme queries.
 - `crates/kotlin-grammar-check`: vergelijkt de twee Kotlin-grammars (aparte binary vanwege de symboolclash).
 
 ## Resultaten

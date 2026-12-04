@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Kit</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#07051A"/>
+      <stop offset="0.62" stop-color="#1B0B3D"/>
+      <stop offset="1" stop-color="#3A0F4F"/>
+    </linearGradient>
+    <linearGradient id="kgrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7F52FF"/>
+      <stop offset="0.5" stop-color="#C711E1"/>
+      <stop offset="1" stop-color="#FF8A3D"/>
+    </linearGradient>
+    <linearGradient id="chrome" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.85"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="tile"><rect width="1024" height="1024" rx="228"/></clipPath>
+    <filter id="glow" x="-50%" y="-200%" width="200%" height="500%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <filter id="kglow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <!-- synthwave floor grid -->
+    <g stroke="#C711E1" stroke-width="3" fill="none">
+      <line x1="0" y1="760" x2="1024" y2="760" opacity="0.55"/>
+      <line x1="0" y1="800" x2="1024" y2="800" opacity="0.45"/>
+      <line x1="0" y1="856" x2="1024" y2="856" opacity="0.38"/>
+      <line x1="0" y1="934" x2="1024" y2="934" opacity="0.3"/>
+      <g opacity="0.35">
+        <line x1="512" y1="760" x2="512" y2="1024"/>
+        <line x1="512" y1="760" x2="300" y2="1024"/>
+        <line x1="512" y1="760" x2="724" y2="1024"/>
+        <line x1="512" y1="760" x2="60" y2="1024"/>
+        <line x1="512" y1="760" x2="964" y2="1024"/>
+        <line x1="512" y1="760" x2="-220" y2="1024"/>
+        <line x1="512" y1="760" x2="1244" y2="1024"/>
+      </g>
+    </g>
+    <!-- italic K -->
+    <g transform="translate(512 420) skewX(-12) translate(-512 -420)">
+      <g opacity="0.55" filter="url(#kglow)">
+        <path d="M300 180 H410 V370 L620 180 H770 L545 385 L790 620 H640 L460 445 L410 492 V620 H300 Z" fill="#C711E1"/>
+      </g>
+      <path d="M300 180 H410 V370 L620 180 H770 L545 385 L790 620 H640 L460 445 L410 492 V620 H300 Z" fill="url(#kgrad)"/>
+      <path d="M300 180 H410 V370 L620 180 H770 L545 385 L790 620 H640 L460 445 L410 492 V620 H300 Z" fill="url(#chrome)" opacity="0.35"/>
+    </g>
+    <!-- scanner bar -->
+    <rect x="150" y="672" width="724" height="56" rx="28" fill="#0B0614" stroke="#2A1640" stroke-width="4"/>
+    <g filter="url(#glow)" opacity="0.9">
+      <rect x="420" y="684" width="184" height="32" rx="10" fill="#FF2A1A"/>
+    </g>
+    <g>
+      <rect x="176" y="686" width="52" height="28" rx="8" fill="#3A0A0A"/>
+      <rect x="236" y="686" width="52" height="28" rx="8" fill="#4F0C0C"/>
+      <rect x="296" y="686" width="52" height="28" rx="8" fill="#7A120E"/>
+      <rect x="356" y="686" width="52" height="28" rx="8" fill="#B3180F"/>
+      <rect x="416" y="686" width="52" height="28" rx="8" fill="#F02A14"/>
+      <rect x="476" y="686" width="72" height="28" rx="8" fill="#FF6A3D"/>
+      <rect x="556" y="686" width="52" height="28" rx="8" fill="#F02A14"/>
+      <rect x="616" y="686" width="52" height="28" rx="8" fill="#B3180F"/>
+      <rect x="676" y="686" width="52" height="28" rx="8" fill="#7A120E"/>
+      <rect x="736" y="686" width="52" height="28" rx="8" fill="#4F0C0C"/>
+      <rect x="796" y="686" width="52" height="28" rx="8" fill="#3A0A0A"/>
+    </g>
+  </g>
+</svg>
