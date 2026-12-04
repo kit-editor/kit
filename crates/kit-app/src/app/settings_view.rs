@@ -34,15 +34,27 @@ const SHORTCUTS: &[(&str, &str)] = &[
 ];
 
 impl KitApp {
-    pub(super) fn open_settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
-        self.settings_open = true;
+    pub(super) fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(true, window, cx);
+    }
+
+    /// Opening re-reads the themes folder, so hand-edited or dropped-in themes show up.
+    fn show_settings(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open && !self.settings_open {
+            crate::themes::Catalog::reload(cx);
+            self.appearance.notice = None;
+            self.settings.apply(window, cx);
+            self.appearance.sync(&self.settings, window, cx);
+        }
+        self.settings_open = open;
         cx.notify();
     }
 
-    fn update_settings(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut crate::settings::Settings)) {
+    pub(super) fn update_settings(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut crate::settings::Settings)) {
         f(&mut self.settings);
         self.settings.save();
         self.settings.apply(window, cx);
+        self.appearance.sync(&self.settings, window, cx);
         cx.notify();
     }
 
@@ -108,10 +120,7 @@ impl KitApp {
                 div().pb_3().child(
                     rail_button("rail-profile", Lucide::CircleUser, settings_on)
                         .tooltip_with_action("Instellingen", &OpenSettings, None)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings_open = !this.settings_open;
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.show_settings(!this.settings_open, window, cx))),
                 ),
             );
         v_flex()
@@ -231,7 +240,7 @@ impl KitApp {
     }
 
     /// One settings row: title + description left, control right, hairline on top.
-    fn row<E: IntoElement>(title: &'static str, description: &'static str, control: E, cx: &App) -> impl IntoElement + use<E> {
+    pub(super) fn row<E: IntoElement>(title: &'static str, description: &'static str, control: E, cx: &App) -> impl IntoElement + use<E> {
         let theme = cx.theme();
         h_flex()
             .items_center()
@@ -289,14 +298,20 @@ impl KitApp {
                         })),
                 )
         };
+        let themes = self.render_themes(cx);
+        let customize = self.render_customize(cx);
+        let files = self.render_theme_files(cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let border = theme.border;
         v_flex()
-            .child(Self::page_header("Weergave", "Kies de kleuren en lettergroottes die je in Kit ziet", cx))
+            .child(Self::page_header("Weergave", "Thema, kleuren, achtergrond en lettergrootte", cx))
             .child(div().pb_3().text_sm().font_weight(FontWeight::MEDIUM).child("Stijl"))
             .child(Self::row("Kleurmodus", "Licht of donker, of volg je systeeminstelling", cards, cx))
             .child(Self::row("Lettergrootte code", "Grootte van de code in de editor", stepper, cx))
+            .child(themes)
+            .child(customize)
+            .child(files)
             .child(
                 h_flex()
                     .mt_6()
@@ -314,7 +329,8 @@ impl KitApp {
                             .hover(|s| s.text_color(theme.foreground))
                             .child("Standaard herstellen")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.update_settings(window, cx, |s| *s = crate::settings::Settings::default())
+                                // Per-theme tweaks have their own reset links; keep them.
+                                this.update_settings(window, cx, |s| *s = crate::settings::Settings { tweaks: std::mem::take(&mut s.tweaks), ..Default::default() })
                             })),
                     ),
             )

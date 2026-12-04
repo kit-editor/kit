@@ -183,3 +183,48 @@ impl Settings {
         crate::backdrop::install(backdrop, cx);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn a_colour_tweak_is_saved_and_reset_without_leaving_traces() {
+        let mut s = Settings::default();
+        s.edit_tweaks("Ayu Light", |t| t.set_color(ColorRole::EditorBackground, Some("#ececec".into())));
+        assert_eq!(s.tweaks("Ayu Light").and_then(|t| t.color(ColorRole::EditorBackground)), Some("#ececec"));
+
+        let reloaded: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(reloaded, s);
+
+        s.edit_tweaks("Ayu Light", |t| t.set_color(ColorRole::EditorBackground, None));
+        assert!(s.tweaks.is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_accent_sets_every_accent_role_and_clears_them_together() {
+        let mut t = Tweaks::default();
+        t.set_color(ColorRole::Accent, Some("#a6e3a1".into()));
+        let colors = t.overrides["colors"].as_object().unwrap();
+        assert_eq!(colors.len(), ColorRole::Accent.keys().len());
+        t.set_color(ColorRole::Accent, None);
+        assert!(t.overrides.is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn removing_the_picture_keeps_the_colours() {
+        let mut s = Settings::default();
+        s.edit_tweaks("Dracula", |t| {
+            t.set_color(ColorRole::Accent, Some("#ff79c6".into()));
+            t.backdrop = Some(Backdrop { image: "/x.png".into(), ..Default::default() });
+        });
+        s.edit_tweaks("Dracula", |t| t.backdrop = None);
+        assert_eq!(s.tweaks("Dracula").and_then(|t| t.color(ColorRole::Accent)), Some("#ff79c6"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn old_settings_files_still_load() {
+        let s: Settings = serde_json::from_str(r#"{"color_mode":"dark","code_font_size":14.0}"#).unwrap();
+        assert_eq!((s.color_mode, s.code_font_size, s.dark_theme), (ColorMode::Dark, 14.0, None));
+    }
+}

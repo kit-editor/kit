@@ -8,8 +8,9 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 pub struct Active {
-    /// The theme's own background colour, under the picture.
+    /// The theme's own colours under the picture: the code view's and the side panels'.
     pub base: Hsla,
+    pub panel_base: Hsla,
     pub settings: Backdrop,
     /// The blurred copy; `None` while it is being made or if the picture cannot be read.
     pub blurred: Option<PathBuf>,
@@ -31,7 +32,9 @@ pub fn install(backdrop: Option<Backdrop>, cx: &mut App) {
         cx.set_global(State(None));
         return;
     };
-    let base = cx.theme().background;
+    let theme = cx.theme();
+    let base = theme.highlight_theme.style.editor_background.unwrap_or(theme.background);
+    let panel_base = theme.sidebar;
     let blurred = blurred_path(&settings.image);
     let ready = blurred.as_ref().filter(|p| p.is_file()).cloned();
     if ready.is_none()
@@ -62,7 +65,18 @@ pub fn install(backdrop: Option<Backdrop>, cx: &mut App) {
         highlight.style.editor_gutter_background = Some(clear);
         theme.highlight_theme = std::sync::Arc::new(highlight);
     });
-    cx.set_global(State(Some(Active { base, settings, blurred: ready })));
+    cx.set_global(State(Some(Active { base, panel_base, settings, blurred: ready })));
+}
+
+/// Change how much of the picture shows, without reloading the theme (slider drags).
+pub fn set_visibility(code: f32, panels: f32, cx: &mut App) {
+    if cx.has_global::<State>()
+        && let Some(a) = cx.global_mut::<State>().0.as_mut()
+    {
+        a.settings.code = code;
+        a.settings.panels = panels;
+        cx.refresh_windows();
+    }
 }
 
 /// The picture across the whole window, behind everything.
@@ -88,7 +102,7 @@ pub fn glass(origin: Point<Pixels>, window: &Window, cx: &App) -> Option<AnyElem
         div()
             .absolute()
             .inset_0()
-            .bg(a.base)
+            .bg(a.panel_base)
             .child(
                 img(picture)
                     .absolute()

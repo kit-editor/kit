@@ -2,7 +2,8 @@
 //! themes folder. A file is a GPUI Kit theme set or a Zed theme family (converted on load).
 
 use gpui_kit::component::{ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet};
-use gpui_kit::{App, Global, Rgba};
+use gpui_kit::{App, Global, Hsla, Rgba, SharedString};
+use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -32,12 +33,15 @@ const BUNDLED: &[&str] = &[
     include_str!("../themes/zed/dracula.json"),
     include_str!("../themes/zed/one.json"),
     include_str!("../themes/zed/rose-pine.json"),
+    include_str!("../themes/zed/rose-pine-dawn.json"),
+    include_str!("../themes/zed/rose-pine-moon.json"),
 ];
 
 pub struct Catalog {
     /// Light themes first, then dark; by name within each.
     themes: Vec<Rc<ThemeConfig>>,
     defaults: [Rc<ThemeConfig>; 2],
+    previews: HashMap<SharedString, Preview>,
     /// Files in the user's themes folder that did not load, with why.
     pub errors: Vec<(PathBuf, String)>,
 }
@@ -82,17 +86,47 @@ impl Catalog {
             }
         }
         themes.sort_by(|a, b| a.mode.cmp(&b.mode).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-        cx.set_global(Catalog { themes, defaults, errors });
+        let previews = themes.iter().map(|t| (t.name.clone(), Preview::of(t))).collect();
+        cx.set_global(Catalog { themes, defaults, previews, errors });
     }
 
     pub fn themes(&self, mode: ThemeMode) -> impl Iterator<Item = &Rc<ThemeConfig>> {
         self.themes.iter().filter(move |t| t.mode == mode)
     }
 
+    pub fn preview(&self, name: &str) -> Option<&Preview> {
+        self.previews.get(name)
+    }
+
     /// The theme called `name` if it exists in `mode`, else that mode's stock theme.
     pub fn get(&self, name: Option<&str>, mode: ThemeMode) -> &Rc<ThemeConfig> {
         name.and_then(|n| self.themes.iter().find(|t| t.name == n && t.mode == mode))
             .unwrap_or(&self.defaults[mode.is_dark() as usize])
+    }
+}
+
+/// The colours of a theme's thumbnail.
+pub struct Preview {
+    pub editor: Hsla,
+    pub panel: Hsla,
+    pub text: Hsla,
+    /// keyword, string, function, type
+    pub ink: [Hsla; 4],
+}
+
+impl Preview {
+    fn of(theme: &ThemeConfig) -> Self {
+        let v = serde_json::to_value(theme).unwrap_or_default();
+        let color = |v: &Value| v.as_str().and_then(|s| Rgba::try_from(s).ok()).map(Hsla::from);
+        let dark = theme.mode.is_dark();
+        let fallback_bg = if dark { gpui_kit::hsla(0., 0., 0.12, 1.) } else { gpui_kit::hsla(0., 0., 1., 1.) };
+        let editor = color(&v["highlight"]["editor.background"]).or(color(&v["colors"]["background"])).unwrap_or(fallback_bg);
+        let panel = color(&v["colors"]["sidebar.background"]).unwrap_or(editor);
+        let text = color(&v["highlight"]["editor.foreground"])
+            .or(color(&v["colors"]["foreground"]))
+            .unwrap_or(gpui_kit::hsla(0., 0., if dark { 0.85 } else { 0.2 }, 1.));
+        let syntax = |k: &str| color(&v["highlight"]["syntax"][k]["color"]).unwrap_or(text);
+        Self { editor, panel, text, ink: [syntax("keyword"), syntax("string"), syntax("function"), syntax("type")] }
     }
 }
 
@@ -278,7 +312,7 @@ mod tests {
     #[test]
     fn every_bundled_file_loads() {
         let names: Vec<String> = BUNDLED.iter().flat_map(|t| parse(t).unwrap()).map(|t| t.name.to_string()).collect();
-        for expected in ["Catppuccin Mocha", "Catppuccin Latte", "Dracula", "Rosé Pine", "One Dark", "One Light", "Tokyo Night"] {
+        for expected in ["Catppuccin Mocha", "Catppuccin Latte", "Dracula", "Rosé Pine", "Rosé Pine Dawn", "One Dark", "One Light", "Tokyo Night"] {
             assert!(names.iter().any(|n| n == expected), "{expected} missing from {names:?}");
         }
     }

@@ -12,6 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme, Disableable as _, IconName, InteractiveElementExt as _, Selectable as _, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use kit_index::{Conf, DeclId, FileId, Index, Target, UsageKind};
+mod appearance;
 mod settings_view;
 mod tabs;
 
@@ -78,6 +79,7 @@ pub struct KitApp {
     settings: Settings,
     settings_open: bool,
     settings_page: SettingsPage,
+    appearance: appearance::AppearanceControls,
     _appearance: Subscription,
     /// Short-lived message at the bottom of the code view.
     toast: Option<SharedString>,
@@ -107,12 +109,14 @@ impl KitApp {
         let appearance = cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
             if this.settings.color_mode == ColorMode::System {
                 this.settings.apply(window, cx);
+                this.appearance.sync(&this.settings, window, cx);
             }
         });
         let focus = cx.focus_handle();
         let f = focus.clone();
         window.defer(cx, move |window, cx| f.focus(window, cx));
 
+        let appearance_controls = appearance::AppearanceControls::new(window, cx);
         let tree_state = cx.new(|cx| TreeState::new(cx));
         let palette = cx.new(|cx| CommandState::new(window, cx));
 
@@ -127,7 +131,7 @@ impl KitApp {
             _ = this.update_in(cx, |this, window, cx| this.on_index(built, window, cx));
         });
 
-        Self {
+        let this = Self {
             root,
             focus_handle: focus,
             index: None,
@@ -153,6 +157,7 @@ impl KitApp {
             // Development aid: KIT_PAGE=settings|shortcuts starts on that settings page.
             settings_open: std::env::var("KIT_PAGE").is_ok_and(|p| p == "settings" || p == "shortcuts"),
             settings_page: if std::env::var("KIT_PAGE").is_ok_and(|p| p == "shortcuts") { SettingsPage::Shortcuts } else { SettingsPage::default() },
+            appearance: appearance_controls,
             _appearance: appearance,
             toast: None,
             _toast_task: Task::ready(()),
@@ -160,7 +165,9 @@ impl KitApp {
             pending_open: None,
             _index_task: index_task,
             _usages_task: Task::ready(()),
-        }
+        };
+        this.appearance.sync(&this.settings, window, cx);
+        this
     }
 
     fn on_index(&mut self, built: anyhow::Result<(Index, Duration)>, window: &mut Window, cx: &mut Context<Self>) {
