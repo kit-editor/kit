@@ -41,7 +41,7 @@ scripts/kit ~/projects/marcando-platform   # opent een map in Kit.app
 
 Zonder map (bv. vanuit Finder of het Dock) vraagt Kit welke map het moet openen.
 
-Elk bestand opent in een tab (max. 10, zoals IntelliJ; de langst niet bekeken tab sluit eerst). Per tab blijven scrollpositie en cursor bewaard.
+Elk bestand opent in een tab (max. 10, zoals IntelliJ; de langst niet bekeken tab sluit eerst). Per tab blijven scrollpositie en cursor bewaard. Imports staan standaard ingeklapt (klik op › of `…` om ze te openen).
 
 | Toets | Actie |
 |---|---|

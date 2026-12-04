@@ -4,6 +4,7 @@
 use super::*;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Icon;
+use gpui_kit::component::input::FoldRange;
 
 /// IntelliJ's default tab limit.
 pub const MAX_TABS: usize = 10;
@@ -14,6 +15,8 @@ pub struct Tab {
     pub editor: Entity<EditorState>,
     /// What ⌘-click needs to resolve symbols in this file.
     pub shared: Rc<RefCell<Shared>>,
+    /// Keeps the import block folded until the user opens it.
+    _imports: Option<Subscription>,
 }
 
 impl KitApp {
@@ -42,10 +45,11 @@ impl KitApp {
         };
         let shared = Rc::new(RefCell::new(Shared { index: Some(index.clone()), current: None }));
         let editor = self.new_editor(&shared, highlighter_for(&path), src.clone(), window, cx);
+        let imports = import_block(&src).map(|block| fold_imports(&editor, block, cx));
         shared.borrow_mut().current = index.ctx_from_source(file, src);
         // New tabs go right of the active one, like IntelliJ.
         let at = self.active.map_or(self.tabs.len(), |a| a + 1);
-        self.tabs.insert(at, Tab { file, editor, shared });
+        self.tabs.insert(at, Tab { file, editor, shared, _imports: imports });
         if let Some(a) = self.active.as_mut()
             && *a >= at
         {
@@ -78,6 +82,20 @@ impl KitApp {
         let provider = Rc::new(KitDefinitions(shared.clone()));
         cx.new(|cx| {
             let mut st = EditorState::new(window, cx).language(lang).line_number(true).folding(true).soft_wrap(false).default_value(src);
+            // IntelliJ's "…" pill after a folded line (neutral greys: fine in light and dark).
+            st.set_fold_placeholder_renderer(
+                Some(Rc::new(|_| {
+                    div()
+                        .ml_1()
+                        .px_1()
+                        .rounded(px(3.))
+                        .bg(hsla(0., 0., 0.5, 0.18))
+                        .text_color(hsla(0., 0., 0.5, 1.))
+                        .child("…")
+                        .into_any_element()
+                })),
+                cx,
+            );
             st.lsp_mut().definition_provider = Some(provider);
             st.lsp_mut().show_document = Some(Rc::new(move |params, window, cx| {
                 let Some((row, col)) = parse_origin(&params.uri) else {
@@ -243,5 +261,81 @@ impl KitApp {
         }
         let theme = cx.theme();
         Some(div().h(TAB_BAR_H).flex_none().border_b_1().border_color(theme.border).bg(theme.sidebar).child(bar))
+    }
+}
+
+/// The import block as a fold `(first import row, row after the last import)`: the fold
+/// keeps its first row visible, so `import …` stays as the summary, as in IntelliJ.
+/// Works on the text, so Kotlin, Java, TS and a Vue `<script>` alike.
+fn import_block(src: &str) -> Option<FoldRange> {
+    let (mut first, mut last, mut open) = (None, 0, false);
+    for (row, line) in src.lines().enumerate() {
+        let t = line.trim();
+        if open {
+            // A multi-line TS import: `import {` … `} from "x"`.
+            last = row;
+            open = !(t.contains(" from ") || t.starts_with("} from") || t.ends_with(';'));
+        } else if t.starts_with("import ") || t.starts_with("import{") {
+            first.get_or_insert(row);
+            last = row;
+            open = t.ends_with('{') || (t.contains('{') && !t.contains('}'));
+        } else if first.is_some() && !(t.is_empty() || t.starts_with("//")) {
+            break;
+        }
+    }
+    let first = first?;
+    let rows = src.lines().count();
+    (last > first).then(|| FoldRange::new(first, (last + 1).min(rows.saturating_sub(1)).max(last)))
+}
+
+/// Fold the imports now, and again whenever the highlighter's own fold candidates (which
+/// replace ours, and have no import block for Java / TS) drop it. Opened by the user (or by
+/// a jump into the imports): stays open.
+fn fold_imports(editor: &Entity<EditorState>, block: FoldRange, cx: &mut Context<KitApp>) -> Subscription {
+    let want = Rc::new(Cell::new(true));
+    sync_import_fold(editor, block, &want, cx);
+    cx.observe(editor, move |_, editor, cx| sync_import_fold(&editor, block, &want, cx))
+}
+
+fn sync_import_fold(editor: &Entity<EditorState>, block: FoldRange, want: &Cell<bool>, cx: &mut App) {
+    let (candidate, folded) = {
+        let map = editor.read(cx).display_map();
+        (map.is_fold_candidate(block.start_line), map.is_folded_at(block.start_line))
+    };
+    if !candidate {
+        editor.update(cx, |st, cx| {
+            let mut all = st.fold_candidates().to_vec();
+            all.push(block);
+            st.apply_highlighter_fold_candidates(all, cx);
+            if want.get() {
+                st.set_folded(block.start_line, true, cx);
+            }
+        });
+    } else if want.get() && !folded {
+        want.set(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::import_block;
+
+    #[test]
+    fn kotlin_imports() {
+        let src = "package a\n\nimport a.B\nimport a.C\n\nimport d.E\n\nclass X\n";
+        let b = import_block(src).unwrap();
+        assert_eq!((b.start_line, b.end_line), (2, 6));
+    }
+
+    #[test]
+    fn ts_multiline_import() {
+        let src = "<script setup lang=\"ts\">\nimport {\n  a,\n  b,\n} from \"x\"\nimport y from \"y\"\nconst z = 1\n";
+        let b = import_block(src).unwrap();
+        assert_eq!((b.start_line, b.end_line), (1, 6));
+    }
+
+    #[test]
+    fn single_import_is_not_folded() {
+        assert!(import_block("import a.B\n\nclass X\n").is_none());
     }
 }

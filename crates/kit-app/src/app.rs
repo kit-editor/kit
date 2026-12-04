@@ -217,7 +217,10 @@ impl KitApp {
         self.tabs[ix].editor.update(cx, |st, cx| {
             let text = st.text().clone();
             let offset = text.point_to_offset(Point::new(loc.line as usize, loc.col as usize));
-            st.set_cursor_position(text.offset_to_position(offset), window, cx);
+            let pos = text.offset_to_position(offset);
+            // The cursor stops at a fold: open the one hiding the target (e.g. an import).
+            st.unfold_at(pos, cx);
+            st.set_cursor_position(pos, window, cx);
         });
         cx.notify();
     }
