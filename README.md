@@ -35,9 +35,11 @@ Rust · GPUI + GPUI Kit · tree-sitter + eigen resolver · optionele SCIP-index 
 ## Kit starten
 
 ```sh
-cargo build --release -p kit-app
-target/release/kit ~/projects/marcando-platform
+scripts/bundle.sh                     # bouwt target/release/Kit.app (met icoon)
+scripts/kit ~/projects/marcando-platform   # opent een map in Kit.app
 ```
+
+Zonder map (bv. vanuit Finder of het Dock) vraagt Kit welke map het moet openen.
 
 | Toets | Actie |
 |---|---|

@@ -63,11 +63,13 @@ fn bind_keys(cx: &mut App) {
 }
 
 fn main() {
+    // An explicit folder, or the working directory when started from a shell. Launched from
+    // Finder / the Dock the cwd is "/": ask for a folder instead of indexing the whole disk.
     let root = std::env::args()
         .nth(1)
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().expect("cwd"));
-    let root = root.canonicalize().unwrap_or(root);
+        .or_else(|| std::env::current_dir().ok().filter(|d| d.parent().is_some()))
+        .map(|r| r.canonicalize().unwrap_or(r));
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -76,14 +78,35 @@ fn main() {
             bind_keys(cx);
             gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
             cx.activate(true);
-            let title = format!("Kit — {}", root.file_name().and_then(|n| n.to_str()).unwrap_or("workspace"));
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
-                titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
-                ..Default::default()
-            };
-            let root = root.clone();
-            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| app::KitApp::new(root.clone(), window, cx)))
-                .expect("failed to open window");
+            match root.clone() {
+                Some(root) => open_main_window(root, cx),
+                None => {
+                    let picked = cx.prompt_for_paths(PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: false,
+                        prompt: Some("Open in Kit".into()),
+                    });
+                    cx.spawn(async move |cx| {
+                        let root = picked.await.ok().and_then(|r| r.ok()).flatten().and_then(|p| p.into_iter().next());
+                        _ = cx.update(|cx| match root {
+                            Some(root) => open_main_window(root, cx),
+                            None => cx.quit(),
+                        });
+                    })
+                    .detach();
+                }
+            }
         });
+}
+
+fn open_main_window(root: std::path::PathBuf, cx: &mut App) {
+    let title = format!("Kit — {}", root.file_name().and_then(|n| n.to_str()).unwrap_or("workspace"));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
+        titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| app::KitApp::new(root, window, cx)))
+        .expect("failed to open window");
 }
