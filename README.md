@@ -66,12 +66,12 @@ Elk bestand opent in een tab (max. 10, zoals IntelliJ; de langst niet bekeken ta
 | ⌘⇧] / ⌘⇧[ (of ⌃→ / ⌃←) | volgende / vorige tab |
 | ⌘S | zijbalk aan/uit (aanpasbaar bij Instellingen → Sneltoetsen) |
 | ⌘3 | resultatenpaneel aan/uit |
-| ⌘⇧A (of rechtsklik → Opmerking) | opmerking op de regel of selectie |
+| ⌘⇧A (of de knop bij een selectie, of rechtsklik → Opmerking) | opmerking op de regel of selectie |
 | ⌘4 | reviewpaneel aan/uit |
 | ⌘, (of het tandwiel linksonder) | instellingen |
 | esc | instellingen of resultatenpaneel sluiten |
 
-Kit bewaart gebruikersgegevens in `~/Library/Application Support/Kit/`. In `settings.json` staan instellingen en workspaces, in `recent-projects.json` de recente projectmappen, in `recent-files.json` de laatste 200 bestandspaden en in `reviews/` de opmerkingen per project. ⌘E toont de recente bestanden uit de huidige projectindex.
+Kit bewaart gebruikersgegevens in `~/Library/Application Support/Kit/`. In `settings.json` staan instellingen en workspaces, in `recent-projects.json` de recente projectmappen, in `recent-files.json` de laatste 200 bestandspaden en in `reviews/` per project de opmerkingen en wat je ervan naar T3 stuurde. ⌘E toont de recente bestanden uit de huidige projectindex.
 
 `KIT_DEBUG=1` logt navigatie naar stderr; `KIT_OPEN=pad:regel[,pad:regel…]` opent na het indexeren meteen die bestanden in tabs; `KIT_SETTINGS=bestand` gebruikt een ander settings-bestand; `KIT_PAGE=settings|shortcuts` start op die instellingenpagina.
 

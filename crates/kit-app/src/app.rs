@@ -89,9 +89,10 @@ pub struct KitApp {
     results: Option<Results>,
     results_open: bool,
     review: crate::review::Review,
-    review_open: bool,
+    review_panel: annotations::ReviewPanel,
     note_popover: Option<annotations::NotePopover>,
     note_seq: u64,
+    selection_button: annotations::SelectionButton,
     sidebar_open: bool,
     sidebar_split: Entity<ResizableState>,
     version_control: bool,
@@ -204,9 +205,10 @@ impl KitApp {
             results: None,
             results_open: false,
             review,
-            review_open: false,
+            review_panel: Default::default(),
             note_popover: None,
             note_seq: 0,
+            selection_button: Default::default(),
             sidebar_open: true,
             sidebar_split: cx.new(|_| ResizableState::default()),
             version_control: std::env::var("KIT_PAGE").as_deref() == Ok("git"),
@@ -530,11 +532,14 @@ impl KitApp {
             self.close_note_popover(window, cx);
             return;
         }
+        if self.close_review_picker(cx) {
+            return;
+        }
         if self.settings_open {
             self.settings_open = false;
         } else {
             self.results_open = false;
-            self.review_open = false;
+            self.review_panel.open = false;
         }
         cx.notify();
     }
@@ -542,7 +547,7 @@ impl KitApp {
     fn toggle_results(&mut self, _: &ToggleResults, _: &mut Window, cx: &mut Context<Self>) {
         self.results_open = !self.results_open;
         if self.results_open {
-            self.review_open = false;
+            self.review_panel.open = false;
         }
         cx.notify();
     }
@@ -957,7 +962,7 @@ impl KitApp {
                     .small()
                     .icon(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::MessageSquareText))
                     .when(!self.review.is_empty(), |b| b.label(self.review.notes().len().to_string()))
-                    .selected(self.review_open)
+                    .selected(self.review_panel.open)
                     .tooltip_with_action("Review", &ToggleReview, None)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_review(&ToggleReview, window, cx))),
             )
@@ -1163,6 +1168,7 @@ impl Render for KitApp {
         let toast = self.render_toast(cx);
         let review = self.render_review(cx);
         let note = self.render_note_popover(cx);
+        let selection_button = self.render_selection_button(window, cx);
         let body = match self.active_tab() {
             _ if self.version_control => self.render_diff_body(cx),
             Some(tab) => {
@@ -1188,8 +1194,11 @@ impl Render for KitApp {
                     .flex_1()
                     .min_h_0()
                     .capture_any_mouse_down(cx.listener(Self::on_editor_mouse_down))
+                    .capture_any_mouse_up(cx.listener(Self::on_editor_mouse_up))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_editor_mouse_up))
                     .child(body)
                     .children(toast)
+                    .children(selection_button)
                     .children(note),
             )
             .children(crumbs)

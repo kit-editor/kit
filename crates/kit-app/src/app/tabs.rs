@@ -48,7 +48,7 @@ impl KitApp {
         let editor = self.new_editor(&shared, highlighter_for(&path), src.clone(), window, cx);
         let imports = import_block(&src).map(|block| fold_imports(&editor, block, cx));
         shared.borrow_mut().current = index.ctx_from_source(file, src);
-        let notes = Self::new_note_decorations(&editor, cx);
+        let notes = Self::new_note_decorations(&editor, window, cx);
         // New tabs go right of the active one, like IntelliJ.
         let at = self.active.map_or(self.tabs.len(), |a| a + 1);
         self.tabs.insert(at, Tab { file, editor, shared, notes, _imports: imports });

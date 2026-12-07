@@ -1,0 +1,195 @@
+//! Agent threads in T3 Code, through its `t3` CLI: which threads are open, and sending one a
+//! message. Both block on the CLI, so call them off the main thread.
+
+use serde::Deserialize;
+use std::ffi::OsStr;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thread {
+    pub id: String,
+    pub title: String,
+    /// `running`, `completed`, … as T3 reports it.
+    pub status: String,
+    pub link: Option<String>,
+    /// Unix seconds of the thread's last activity.
+    pub updated: u64,
+    /// The folder whose T3 project the thread belongs to.
+    pub project: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Row {
+    thread_id: String,
+    title: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    link: Option<String>,
+    #[serde(default)]
+    settled: bool,
+    #[serde(default)]
+    parent_thread_id: Option<String>,
+    #[serde(default)]
+    updated_at: String,
+}
+
+/// The open (not settled) top-level threads of the T3 projects holding `dirs`, most recently
+/// active first. Fails only when no folder gave any thread and one of them failed.
+pub fn open_threads(dirs: &[PathBuf]) -> Result<Vec<Thread>, String> {
+    let lists: Vec<Result<Vec<Thread>, String>> = std::thread::scope(|s| {
+        let running: Vec<_> = dirs.iter().map(|d| s.spawn(move || list(d))).collect();
+        running.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("t3 liep vast".to_string()))).collect()
+    });
+    let mut threads: Vec<Thread> = Vec::new();
+    let mut error = None;
+    for list in lists {
+        match list {
+            Ok(found) => {
+                for t in found {
+                    if !threads.iter().any(|seen| seen.id == t.id) {
+                        threads.push(t);
+                    }
+                }
+            }
+            Err(e) => {
+                error.get_or_insert(e);
+            }
+        }
+    }
+    if let (true, Some(e)) = (threads.is_empty(), error) {
+        return Err(e);
+    }
+    threads.sort_by(|a, b| b.updated.cmp(&a.updated));
+    Ok(threads)
+}
+
+/// Queue `message` as the thread's next turn; a busy thread is not interrupted.
+pub fn send(thread: &str, message: &str) -> Result<(), String> {
+    send_via(&binary(), thread, message)
+}
+
+fn send_via(t3: &Path, thread: &str, message: &str) -> Result<(), String> {
+    run(t3, [OsStr::new("thread"), OsStr::new("send"), OsStr::new(thread), OsStr::new("-")], Some(message)).map(|_| ())
+}
+
+fn list(dir: &Path) -> Result<Vec<Thread>, String> {
+    let json = run(&binary(), [OsStr::new("thread"), OsStr::new("list"), OsStr::new("--json"), OsStr::new("--project"), dir.as_os_str()], None)?;
+    let project = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    parse(&json, &project)
+}
+
+fn parse(json: &str, project: &str) -> Result<Vec<Thread>, String> {
+    let rows: Vec<Row> = serde_json::from_str(json).map_err(|e| format!("onverwachte uitvoer van t3: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .filter(|r| !r.settled && r.parent_thread_id.is_none())
+        .map(|r| Thread {
+            id: r.thread_id,
+            title: r.title,
+            status: r.status,
+            link: r.link,
+            updated: unix_seconds(&r.updated_at).unwrap_or(0),
+            project: project.to_string(),
+        })
+        .collect())
+}
+
+fn run<'a>(t3: &Path, args: impl IntoIterator<Item = &'a OsStr>, stdin: Option<&str>) -> Result<String, String> {
+    let mut child = Command::new(t3)
+        .args(args)
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            ErrorKind::NotFound => "t3 niet gevonden: is T3 Code geïnstalleerd?".to_string(),
+            _ => format!("kan t3 niet starten: {e}"),
+        })?;
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(text.as_bytes()).map_err(|e| format!("kan niet naar t3 schrijven: {e}"))?;
+    }
+    let out = child.wait_with_output().map_err(|e| format!("t3 faalde: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    if out.status.success() {
+        return Ok(stdout);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let reason = stderr.lines().chain(stdout.lines()).map(str::trim).find(|l| !l.is_empty());
+    Err(reason.map_or_else(|| format!("t3 faalde ({})", out.status), str::to_string))
+}
+
+/// T3 Code installs its CLI under `~/.t3/bin`, which an app started from the Dock has no
+/// `PATH` to. `KIT_T3` points elsewhere, e.g. at a stub while testing.
+fn binary() -> PathBuf {
+    if let Some(t3) = std::env::var_os("KIT_T3") {
+        return PathBuf::from(t3);
+    }
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".t3/bin/t3"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("t3"))
+}
+
+/// `2026-12-07T08:27:26.992Z` → unix seconds (UTC).
+fn unix_seconds(iso: &str) -> Option<u64> {
+    let num = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, min, s) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    u64::try_from(days * 86_400 + h * 3_600 + min * 60 + s).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_only_open_top_level_threads() {
+        let json = r#"[
+            {"threadId":"a","title":"Kit","status":"running","link":"https://t3/a","settled":false,"parentThreadId":null,"updatedAt":"2026-12-07T08:27:26.992Z","itemCount":4},
+            {"threadId":"b","title":"Klaar","status":"completed","settled":true,"parentThreadId":null,"updatedAt":"2026-12-07T08:00:00.000Z"},
+            {"threadId":"c","title":"Delegate","status":"running","settled":false,"parentThreadId":"a","updatedAt":"2026-12-07T08:00:00.000Z"}
+        ]"#;
+        let threads = parse(json, "kit").unwrap();
+        assert_eq!(threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a"], "settled threads and delegates stay out");
+        assert_eq!((threads[0].status.as_str(), threads[0].link.as_deref(), threads[0].project.as_str()), ("running", Some("https://t3/a"), "kit"));
+        assert_eq!(threads[0].updated, 1_796_632_046);
+    }
+
+    #[test]
+    fn sending_pipes_the_message_and_reports_t3_errors() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kit-t3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let got = dir.join("got");
+        let ok = stub("ok", &format!("echo \"$@\" > '{0}'; cat >> '{0}'", got.display()));
+        send_via(&ok, "t1", "1. `A.kt:3`\n   hernoem").unwrap();
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), "thread send t1 -\n1. `A.kt:3`\n   hernoem");
+        let busy = stub("busy", "echo 'Thread t1 not found.' >&2; exit 1");
+        assert_eq!(send_via(&busy, "t1", "x"), Err("Thread t1 not found.".to_string()));
+        assert!(send_via(&dir.join("missing"), "t1", "x").unwrap_err().contains("niet gevonden"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn iso_times_become_unix_seconds() {
+        assert_eq!(unix_seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(unix_seconds("2000-03-01T00:00:01.5Z"), Some(951_868_801));
+        assert_eq!(unix_seconds("gisteren"), None);
+    }
+}

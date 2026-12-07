@@ -1,7 +1,8 @@
-//! Review notes on lines of code, kept per project until they are copied or sent to an
-//! agent. Stored as JSON in ~/Library/Application Support/Kit/reviews/.
+//! Review notes on lines of code, kept per project until they are sent to an agent, and
+//! what was sent, as history. Stored as JSON in ~/Library/Application Support/Kit/reviews/.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::ops::Range;
@@ -114,10 +115,31 @@ impl Annotation {
     }
 }
 
+/// The agent thread a batch of notes went to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Recipient {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// Notes sent to an agent in one message.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sent {
+    /// Unix seconds.
+    pub at: u64,
+    pub to: Recipient,
+    pub notes: Vec<Annotation>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Review {
     notes: Vec<Annotation>,
     next_id: u64,
+    /// Newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sent: Vec<Sent>,
     #[serde(skip)]
     store: Option<PathBuf>,
 }
@@ -151,6 +173,19 @@ impl Review {
         self.notes.is_empty()
     }
 
+    pub fn sent(&self) -> &[Sent] {
+        &self.sent
+    }
+
+    /// The notes an action works on, in file and line order: the selected ones, or all of
+    /// them when none of the selected ones is left.
+    pub fn chosen(&self, selected: &BTreeSet<u64>) -> Vec<&Annotation> {
+        let any = self.notes.iter().any(|n| selected.contains(&n.id));
+        let mut notes: Vec<&Annotation> = self.notes.iter().filter(|n| !any || selected.contains(&n.id)).collect();
+        notes.sort_by(|a, b| (&a.path, a.span.start, a.span.cols).cmp(&(&b.path, b.span.start, b.span.cols)));
+        notes
+    }
+
     pub fn in_file<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a Annotation> + 'a {
         self.notes.iter().filter(move |n| n.path == path)
     }
@@ -176,41 +211,25 @@ impl Review {
         }
     }
 
-    pub fn remove(&mut self, id: u64) {
-        self.notes.retain(|n| n.id != id);
+    pub fn remove(&mut self, ids: &[u64]) {
+        self.notes.retain(|n| !ids.contains(&n.id));
         self.save();
     }
 
-    pub fn clear(&mut self) {
-        self.notes.clear();
-        self.save();
-    }
-
-    /// All notes as one prompt for an agent, in file and line order.
-    pub fn to_markdown(&self, root: &Path) -> String {
-        let mut notes: Vec<&Annotation> = self.notes.iter().collect();
-        notes.sort_by(|a, b| (&a.path, a.span.start).cmp(&(&b.path, b.span.start)));
-        let count = match notes.len() {
-            1 => "1 opmerking".to_string(),
-            n => format!("{n} opmerkingen"),
-        };
-        let mut out = format!("Code review vanuit Kit, {count}. Paden zijn relatief aan `{}`.\n", root.display());
-        for (i, n) in notes.iter().enumerate() {
-            let lang = n.path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-            out.push_str(&format!("\n{}. `{}`\n", i + 1, n.location()));
-            out.push_str(&format!("   ```{lang}\n"));
-            for line in dedent(&n.snippet, SNIPPET_LINES) {
-                out.push_str(&format!("   {line}\n").replace("   \n", "\n"));
-            }
-            out.push_str("   ```\n");
-            if let Some(sel) = n.selection().filter(|s| !s.contains('\n') && !s.contains('`') && s.chars().count() <= 120) {
-                out.push_str(&format!("   Selectie: `{sel}`\n"));
-            }
-            for line in n.body.lines() {
-                out.push_str(&format!("   {line}\n").replace("   \n", "\n"));
-            }
+    /// Move the notes `ids`, in that order, into the history as sent to `to` at `at`.
+    pub fn mark_sent(&mut self, ids: &[u64], to: Recipient, at: u64) {
+        let notes: Vec<Annotation> = ids.iter().filter_map(|id| self.get(*id).cloned()).collect();
+        if notes.is_empty() {
+            return;
         }
-        out
+        self.notes.retain(|n| !ids.contains(&n.id));
+        self.sent.insert(0, Sent { at, to, notes });
+        self.save();
+    }
+
+    pub fn clear_sent(&mut self) {
+        self.sent.clear();
+        self.save();
     }
 
     fn save(&self) {
@@ -221,7 +240,7 @@ impl Review {
     }
 
     fn write(&self, store: &Path) -> io::Result<()> {
-        if self.notes.is_empty() {
+        if self.notes.is_empty() && self.sent.is_empty() {
             return match fs::remove_file(store) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
@@ -233,6 +252,46 @@ impl Review {
         let tmp = store.with_extension("tmp");
         fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         fs::rename(tmp, store)
+    }
+}
+
+/// Notes as one prompt for an agent, in the given order.
+pub fn markdown(root: &Path, notes: &[&Annotation]) -> String {
+    let count = match notes.len() {
+        1 => "1 opmerking".to_string(),
+        n => format!("{n} opmerkingen"),
+    };
+    let mut out = format!("Code review vanuit Kit, {count}. Paden zijn relatief aan `{}`.\n", root.display());
+    for (i, n) in notes.iter().enumerate() {
+        let lang = n.path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        out.push_str(&format!("\n{}. `{}`\n", i + 1, n.location()));
+        out.push_str(&format!("   ```{lang}\n"));
+        for line in dedent(&n.snippet, SNIPPET_LINES) {
+            out.push_str(&format!("   {line}\n").replace("   \n", "\n"));
+        }
+        out.push_str("   ```\n");
+        if let Some(sel) = n.selection().filter(|s| !s.contains('\n') && !s.contains('`') && s.chars().count() <= 120) {
+            out.push_str(&format!("   Selectie: `{sel}`\n"));
+        }
+        for line in n.body.lines() {
+            out.push_str(&format!("   {line}\n").replace("   \n", "\n"));
+        }
+    }
+    out
+}
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// How long ago `then` (unix seconds) was, short: `net`, `12 min`, `3 u`, `5 d`.
+pub fn ago(then: u64, now: u64) -> String {
+    let s = now.saturating_sub(then);
+    match s {
+        0..60 => "net".to_string(),
+        60..3_600 => format!("{} min", s / 60),
+        3_600..86_400 => format!("{} u", s / 3_600),
+        _ => format!("{} d", s / 86_400),
     }
 }
 
@@ -284,9 +343,9 @@ mod tests {
         let mut r = r;
         let c = r.add(Path::new("src/Other.kt"), lines(0, 0), SRC, "x");
         assert!(c > b, "ids are not reused after a reload");
-        r.remove(a);
+        r.remove(&[a]);
         assert_eq!(Review::open(store.clone()).notes().iter().map(|n| n.id).collect::<Vec<_>>(), [b, c]);
-        r.clear();
+        r.remove(&[b, c]);
         assert!(!store.exists());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -296,7 +355,7 @@ mod tests {
         let mut r = Review::default();
         r.add(Path::new("src/Main.kt"), lines(2, 4), SRC, "te diep genest\n\nmaak er een guard van");
         r.add(Path::new("src/Main.kt"), lines(1, 1), SRC, "hernoem `a`");
-        let md = r.to_markdown(Path::new("/p/kit"));
+        let md = markdown(Path::new("/p/kit"), &r.chosen(&BTreeSet::new()));
         assert_eq!(
             md,
             "Code review vanuit Kit, 2 opmerkingen. Paden zijn relatief aan `/p/kit`.\n\
@@ -310,7 +369,7 @@ mod tests {
         let src = (0..30).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
         let mut r = Review::default();
         r.add(Path::new("a.ts"), lines(0, 29), &src, "te lang");
-        let md = r.to_markdown(Path::new("/p"));
+        let md = markdown(Path::new("/p"), &r.chosen(&BTreeSet::new()));
         assert!(md.contains("   line 11\n   …\n   ```"));
         assert!(!md.contains("line 12"));
     }
@@ -325,7 +384,7 @@ mod tests {
         assert_eq!(notes[0].selection().as_deref(), Some("println(a)"));
         assert_eq!(notes[1].location(), "src/Main.kt:2:9-3:14");
         assert_eq!(notes[1].selection().as_deref(), Some("a = 1\n    if (a > 0)"));
-        let md = r.to_markdown(Path::new("/p"));
+        let md = markdown(Path::new("/p"), &r.chosen(&BTreeSet::new()));
         assert!(md.contains("`src/Main.kt:4:9-18`\n   ```kt\n   println(a)\n   ```\n   Selectie: `println(a)`\n   log niet\n"), "{md}");
         assert!(!md.contains("Selectie: `a = 1"), "multi-line selections are not quoted inline");
     }
@@ -353,6 +412,46 @@ mod tests {
         let r: Review = serde_json::from_str(json).unwrap();
         assert_eq!(r.notes()[0].span, lines(1, 2));
         assert!(!serde_json::to_string(&r).unwrap().contains("cols"));
+    }
+
+    #[test]
+    fn actions_work_on_the_selection_or_else_on_everything() {
+        let mut r = Review::default();
+        let a = r.add(Path::new("src/B.kt"), lines(0, 0), SRC, "a");
+        let b = r.add(Path::new("src/A.kt"), lines(3, 3), SRC, "b");
+        let c = r.add(Path::new("src/A.kt"), lines(1, 1), SRC, "c");
+        let ids = |sel: &[u64]| r.chosen(&sel.iter().copied().collect()).iter().map(|n| n.id).collect::<Vec<_>>();
+        assert_eq!(ids(&[]), [c, b, a], "all, in file and line order");
+        assert_eq!(ids(&[a, c]), [c, a]);
+        assert_eq!(ids(&[99]), [c, b, a], "a selection of notes that are gone means all");
+    }
+
+    #[test]
+    fn sent_notes_move_to_the_history_and_persist() {
+        let dir = std::env::temp_dir().join(format!("kit-review-sent-{}", std::process::id()));
+        let store = dir.join("reviews/p.json");
+        let mut r = Review::open(store.clone());
+        let a = r.add(Path::new("src/Main.kt"), lines(1, 1), SRC, "a");
+        let b = r.add(Path::new("src/Main.kt"), lines(2, 2), SRC, "b");
+        let to = Recipient { id: "t1".into(), title: "Kit".into(), link: None };
+        r.mark_sent(&[b], to.clone(), 100);
+        let r = Review::open(store.clone());
+        assert_eq!(r.notes().iter().map(|n| n.id).collect::<Vec<_>>(), [a]);
+        assert_eq!(r.sent().len(), 1);
+        assert_eq!((r.sent()[0].at, &r.sent()[0].to, r.sent()[0].notes[0].body.as_str()), (100, &to, "b"));
+        let mut r = r;
+        r.mark_sent(&[a], to, 200);
+        assert!(r.is_empty());
+        assert_eq!(r.sent().iter().map(|s| s.at).collect::<Vec<_>>(), [200, 100], "newest first");
+        assert!(store.exists(), "history alone keeps the file");
+        r.clear_sent();
+        assert!(!store.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ago_is_short() {
+        assert_eq!([ago(100, 130), ago(0, 600), ago(0, 7_200), ago(0, 3 * 86_400), ago(500, 100)], ["net", "10 min", "2 u", "3 d", "net"]);
     }
 
     #[test]
