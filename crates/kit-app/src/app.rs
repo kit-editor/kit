@@ -7,19 +7,25 @@ use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState, Point, RopeExt};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tree::{TreeItem, TreeState, tree};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme, Disableable as _, IconName, InteractiveElementExt as _, Selectable as _, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use kit_index::{Conf, DeclId, FileId, Index, Target, UsageKind};
 mod annotations;
+mod bottom;
+mod diff_nav;
+mod diff_notes;
 mod appearance;
+mod git_settings;
 mod git_view;
+mod indexes;
 mod projects;
 mod workspace_drag;
 mod sidebar_sections;
 mod settings_view;
+mod tab_strip;
 mod tabs;
 
 use crate::workspace_order::WorkspaceRow;
@@ -28,6 +34,7 @@ use crate::icons;
 use crate::settings::{ColorMode, FolderRule, RepoSort, Settings};
 use settings_view::SettingsPage;
 use tabs::Tab;
+use indexes::{FileRef, IndexId, WORKSPACE};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,7 +44,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Loc {
-    file: FileId,
+    file: FileRef,
     line: u32,
     col: u32,
 }
@@ -64,7 +71,7 @@ struct Results {
 pub struct KitApp {
     pub project: crate::project::Project,
     focus_handle: FocusHandle,
-    index: Option<Arc<Index>>,
+    indexes: indexes::Indexes,
     index_time: Duration,
     tabs: Vec<Tab>,
     active: Option<usize>,
@@ -85,9 +92,9 @@ pub struct KitApp {
     palette_open: bool,
     back: Vec<Loc>,
     forward: Vec<Loc>,
-    recent: Vec<FileId>,
+    recent: Vec<FileRef>,
     results: Option<Results>,
-    results_open: bool,
+    bottom: bottom::BottomPanel,
     review: crate::review::Review,
     review_panel: annotations::ReviewPanel,
     note_popover: Option<annotations::NotePopover>,
@@ -95,6 +102,7 @@ pub struct KitApp {
     selection_button: annotations::SelectionButton,
     sidebar_open: bool,
     sidebar_split: Entity<ResizableState>,
+    bottom_split: Entity<ResizableState>,
     version_control: bool,
     git: git_view::GitView,
     shortcut_recorder: Option<Subscription>,
@@ -106,6 +114,7 @@ pub struct KitApp {
     settings_page: SettingsPage,
     appearance: appearance::AppearanceControls,
     workspace_draft: Option<projects::Draft>,
+    git_form: Option<git_settings::GitForm>,
     folder_pattern_input: Entity<InputState>,
     folder_pattern_error: Option<&'static str>,
     _folder_pattern_events: Subscription,
@@ -122,14 +131,14 @@ pub struct KitApp {
 
 /// Shown when no file is open.
 const EMPTY_HINTS: &[(&str, &str)] = &[
-    ("Ga naar class", "⌘O"),
-    ("Ga naar bestand", "⌘⇧O"),
-    ("Recente bestanden", "⌘E"),
-    ("Ga naar definitie", "⌘B / ⌘-klik"),
-    ("Find usages", "⌥F7"),
-    ("Opmerking toevoegen", "⌘⇧A"),
-    ("Review", "⌘4"),
-    ("Instellingen", "⌘,"),
+    (n("Go to class"), "⌘O"),
+    (n("Go to file"), "⌘⇧O"),
+    (n("Recent files"), "⌘E"),
+    (n("Go to definition"), n("⌘B / ⌘-click")),
+    (n("Find usages"), "⌥F7"),
+    (n("Add comment"), "⌘⇧A"),
+    (n("Review"), "⌘4"),
+    (n("Settings"), "⌘,"),
 ];
 
 impl KitApp {
@@ -148,7 +157,10 @@ impl KitApp {
         window.defer(cx, move |window, cx| f.focus(window, cx));
 
         let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if window.is_window_active() { this.refresh_commit_dates(cx); }
+            if window.is_window_active() {
+                this.refresh_commit_dates(cx);
+                this.on_window_active(cx);
+            }
         });
         let appearance_controls = appearance::AppearanceControls::new(window, cx);
         let tree_state = cx.new(|cx| TreeState::new(cx));
@@ -177,10 +189,11 @@ impl KitApp {
         });
 
         let review = crate::review::Review::load(&project.root);
+        let indexes = indexes::Indexes::new(&project, window, cx);
         let this = Self {
             project,
             focus_handle: focus,
-            index: None,
+            indexes,
             index_time: Duration::ZERO,
             tabs: Vec::new(),
             active: None,
@@ -203,7 +216,7 @@ impl KitApp {
             forward: Vec::new(),
             recent: Vec::new(),
             results: None,
-            results_open: false,
+            bottom: Default::default(),
             review,
             review_panel: Default::default(),
             note_popover: None,
@@ -211,6 +224,7 @@ impl KitApp {
             selection_button: Default::default(),
             sidebar_open: true,
             sidebar_split: cx.new(|_| ResizableState::default()),
+            bottom_split: cx.new(|_| ResizableState::default()),
             version_control: std::env::var("KIT_PAGE").as_deref() == Ok("git"),
             git: git_view::GitView::default(),
             shortcut_recorder: None,
@@ -218,14 +232,16 @@ impl KitApp {
             drag_pending: Rc::default(),
             settings,
             // Development aid: KIT_PAGE=settings|shortcuts starts on that settings page.
-            settings_open: std::env::var("KIT_PAGE").is_ok_and(|p| ["settings", "projects", "shortcuts"].contains(&p.as_str())),
+            settings_open: std::env::var("KIT_PAGE").is_ok_and(|p| ["settings", "projects", "shortcuts", "vcs"].contains(&p.as_str())),
             settings_page: match std::env::var("KIT_PAGE").as_deref() {
                 Ok("shortcuts") => SettingsPage::Shortcuts,
                 Ok("projects") => SettingsPage::Projects,
+                Ok("vcs") => SettingsPage::Git,
                 _ => SettingsPage::default(),
             },
             appearance: appearance_controls,
             workspace_draft: None,
+            git_form: None,
             folder_pattern_input,
             folder_pattern_error: None,
             _folder_pattern_events: folder_pattern_events,
@@ -252,29 +268,33 @@ impl KitApp {
     }
 
     fn on_index(&mut self, built: anyhow::Result<(Index, Duration)>, window: &mut Window, cx: &mut Context<Self>) {
-        match built {
+        let built = match built {
             Ok((index, took)) => {
-                let index = Arc::new(index);
-                self.index = Some(index.clone());
-                self.rebuild_tree(cx);
+                self.index_time = took;
+                Ok(index)
+            }
+            Err(e) => {
+                self.index_error = Some(tf!("indexing failed: {e}", e = e).into());
+                Err(e)
+            }
+        };
+        self.on_index_built(WORKSPACE, built, cx);
+        if let Some(index) = self.index().cloned() {
                 self.refresh_commit_dates(cx);
                 self.recent = crate::recent_files::load().iter().filter_map(|path| {
                     let relative = path.strip_prefix(&index.root).ok()?.to_str()?;
-                    self.tree_files.get(relative).copied()
+                    self.tree_files.get(relative).copied().map(FileRef::workspace)
                 }).collect();
-                self.index_time = took;
                 // Development aid: KIT_OPEN=path:line[,path:line…] opens files right after indexing.
                 for spec in std::env::var("KIT_OPEN").unwrap_or_default().split(',') {
                     let Some((path, line)) = spec.rsplit_once(':') else { continue };
                     let Ok(line) = line.parse::<u32>() else { continue };
                     if let Some(&file) = self.tree_files.get(&SharedString::from(path.to_string())) {
-                        self.jump(Loc { file, line: line.saturating_sub(1), col: 0 }, window, cx);
+                        self.jump(Loc { file: FileRef::workspace(file), line: line.saturating_sub(1), col: 0 }, window, cx);
                     }
                 }
-            }
-            Err(e) => self.index_error = Some(format!("indexeren mislukt: {e}").into()),
         }
-        if self.index.is_some()
+        if self.index().is_some()
             && let Some(req) = self.pending_open.take()
         {
             self.open_request(req, window, cx);
@@ -284,20 +304,21 @@ impl KitApp {
 
     /// Open a file from outside (command line, T3's "Open in"), once the index is there.
     pub fn open_request(&mut self, req: crate::launch::Request, window: &mut Window, cx: &mut Context<Self>) {
-        if self.index.is_none() {
+        if self.index().is_none() {
             self.pending_open = Some(req);
             return;
         }
         let Some(path) = req.file() else { return };
-        let rel = path.strip_prefix(&self.project.root).unwrap_or(path).to_string_lossy().to_string();
-        match self.tree_files.get(&SharedString::from(rel)).copied() {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        match self.indexes.find(&path) {
             Some(file) => {
                 let loc = Loc { file, line: req.line.unwrap_or(1).saturating_sub(1), col: req.col.unwrap_or(1).saturating_sub(1) };
                 self.jump(loc, window, cx);
             }
+            None if self.indexes.building() => self.flash(t("still indexing…"), cx),
             None => {
                 let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                self.flash(format!("{name} zit niet in de index (alleen Kotlin, Java, TS en Vue)"), cx);
+                self.flash(tf!("{name} is not in the index (only Kotlin, Java, TS and Vue)", name = name), cx);
             }
         }
     }
@@ -347,74 +368,81 @@ impl KitApp {
 
     /// ⌘-click / ⌘B at a 0-based row / byte column of the open file.
     fn navigate_from(&mut self, row: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.index.clone() else { return };
         let Some(tab) = self.active_tab() else { return };
         let file = tab.file;
         let resolved = tab.shared.borrow().resolve(row, col);
-        let Some(res) = resolved else {
-            self.flash("geen symbool onder de cursor", cx);
+        self.navigate(file, resolved, window, cx);
+    }
+
+    /// Go where `res`, resolved in `file`, leads: the one definition, a pick of several,
+    /// or the usages when it is a declaration itself.
+    fn navigate(&mut self, file: FileRef, res: Option<kit_index::Resolution>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.indexes.get(file.ix).cloned() else { return };
+        let Some(res) = res else {
+            self.flash(t("no symbol under the cursor"), cx);
             return;
         };
         // On a declaration itself, IntelliJ shows its usages.
         if let Some(d) = res.declaration
             && (res.targets.is_empty() || res.targets == [Target::Decl(d)])
         {
-            self.find_usages_of(d, window, cx);
+            self.find_usages_of(file.ix, d, window, cx);
             return;
         }
         match res.targets.len() {
             0 => {
                 let why = match res.conf {
-                    Conf::External => format!("‘{}’ komt van buiten de code (bibliotheek / JDK)", res.name),
-                    _ => format!("‘{}’ niet gevonden", res.name),
+                    Conf::External => tf!("‘{name}’ comes from outside the code (library / JDK)", name = res.name),
+                    _ => tf!("‘{name}’ not found", name = res.name),
                 };
                 self.flash(why, cx);
             }
             1 => {
-                let (f, line, col) = index.target_location(file, &res.targets[0]);
-                self.jump(Loc { file: f, line, col }, window, cx);
+                let (id, line, col) = index.target_location(file.id, &res.targets[0]);
+                self.jump(Loc { file: FileRef { ix: file.ix, id }, line, col }, window, cx);
             }
             _ => {
                 let rows = res
                     .targets
                     .iter()
                     .map(|t| {
-                        let (f, line, col) = index.target_location(file, t);
+                        let (id, line, col) = index.target_location(file.id, t);
                         match t {
-                            Target::Decl(d) => decl_row(&index, *d),
+                            Target::Decl(d) => decl_row(&index, file.ix, *d),
                             Target::Local { .. } => ResultRow {
-                                loc: Loc { file: f, line, col },
+                                loc: Loc { file: FileRef { ix: file.ix, id }, line, col },
                                 badge: Badge::Icon("variable"),
                                 title: res.name.clone().into(),
-                                detail: format!("lokaal · regel {}", line + 1).into(),
+                                detail: tf!("local · line {line}", line = line + 1).into(),
                             },
                         }
                     })
                     .collect();
-                self.show_results(format!("Definities van ‘{}’ (ambigu)", res.name), rows, cx);
+                self.show_results(tf!("Definitions of ‘{name}’ (ambiguous)", name = res.name), rows, cx);
             }
         }
     }
 
     /// The declaration the cursor is on or refers to.
-    fn decl_at_cursor(&mut self, cx: &mut Context<Self>) -> Option<DeclId> {
+    fn decl_at_cursor(&mut self, cx: &mut Context<Self>) -> Option<(IndexId, DeclId)> {
         let loc = self.cursor_loc(cx)?;
+        let ix = loc.file.ix;
         let resolved = self.active_tab()?.shared.borrow().resolve(loc.line, loc.col);
         let Some(res) = resolved else {
-            self.flash("geen symbool onder de cursor", cx);
+            self.flash(t("no symbol under the cursor"), cx);
             return None;
         };
         if let Some(d) = res.declaration {
-            return Some(d);
+            return Some((ix, d));
         }
         let decl = res.targets.iter().find_map(|t| match t {
             Target::Decl(d) => Some(*d),
             _ => None,
         });
         if decl.is_none() {
-            self.flash(format!("‘{}’ is geen declaratie uit de index", res.name), cx);
+            self.flash(tf!("‘{name}’ is not a declaration from the index", name = res.name), cx);
         }
-        decl
+        decl.map(|d| (ix, d))
     }
 
     fn go_to_definition(&mut self, _: &GoToDefinition, window: &mut Window, cx: &mut Context<Self>) {
@@ -424,8 +452,8 @@ impl KitApp {
     }
 
     fn go_to_implementation(&mut self, _: &GoToImplementation, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.index.clone() else { return };
-        let Some(d) = self.decl_at_cursor(cx) else { return };
+        let Some((ix, d)) = self.decl_at_cursor(cx) else { return };
+        let Some(index) = self.indexes.get(ix).cloned() else { return };
         let decl = index.decl(d);
         let t = Instant::now();
         let ids: Vec<DeclId> = if decl.kind.is_type() {
@@ -435,14 +463,14 @@ impl KitApp {
         };
         let took = t.elapsed();
         match ids.len() {
-            0 => self.flash(format!("geen implementaties van ‘{}’", decl.name), cx),
+            0 => self.flash(tf!("no implementations of ‘{name}’", name = decl.name), cx),
             1 => {
                 let i = index.decl(ids[0]);
-                self.jump(Loc { file: i.file, line: i.line, col: i.col }, window, cx);
+                self.jump(Loc { file: FileRef { ix, id: i.file }, line: i.line, col: i.col }, window, cx);
             }
             n => {
-                let rows = ids.iter().map(|&id| decl_row(&index, id)).collect();
-                self.show_results(format!("Implementaties van ‘{}’ — {n}", decl.name), rows, cx);
+                let rows = ids.iter().map(|&id| decl_row(&index, ix, id)).collect();
+                self.show_results(tf!("Implementations of ‘{name}’ — {n}", name = decl.name, n = n), rows, cx);
                 if let Some(r) = self.results.as_mut() {
                     r.took = Some(took);
                 }
@@ -451,17 +479,17 @@ impl KitApp {
     }
 
     fn find_usages(&mut self, _: &FindUsages, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(d) = self.decl_at_cursor(cx) {
-            self.find_usages_of(d, window, cx);
+        if let Some((ix, d)) = self.decl_at_cursor(cx) {
+            self.find_usages_of(ix, d, window, cx);
         }
     }
 
-    fn find_usages_of(&mut self, d: DeclId, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.index.clone() else { return };
+    fn find_usages_of(&mut self, ix: IndexId, d: DeclId, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.indexes.get(ix).cloned() else { return };
         let name = index.decl(d).name.to_string();
-        self.results_open = true;
+        self.bottom.show(bottom::BottomTab::Results);
         self.results = Some(Results {
-            title: format!("Usages van ‘{name}’ — zoeken…").into(),
+            title: tf!("Usages of ‘{name}’ — searching…", name = name).into(),
             rows: Vec::new(),
             loading: true,
             took: None,
@@ -490,7 +518,7 @@ impl KitApp {
                             UsageKind::Import => Badge::Text("im", rgb(0x8A8F98).into()),
                         };
                         ResultRow {
-                            loc: Loc { file: u.file, line: u.line, col: u.col },
+                            loc: Loc { file: FileRef { ix, id: u.file }, line: u.line, col: u.col },
                             badge,
                             title: u.line_text.trim().to_string().into(),
                             detail: format!("{}:{}", palette::short_path(&path), u.line + 1).into(),
@@ -499,7 +527,7 @@ impl KitApp {
                     .collect();
                 let n = rows.len();
                 this.results = Some(Results {
-                    title: format!("Usages van ‘{name}’ — {n}").into(),
+                    title: tf!("Usages of ‘{name}’ — {n}", name = name, n = n).into(),
                     rows,
                     loading: false,
                     took: Some(took),
@@ -532,22 +560,16 @@ impl KitApp {
             self.close_note_popover(window, cx);
             return;
         }
+        if self.version_control && self.close_diff_note(window, cx) {
+            return;
+        }
         if self.close_review_picker(cx) {
             return;
         }
         if self.settings_open {
             self.settings_open = false;
         } else {
-            self.results_open = false;
-            self.review_panel.open = false;
-        }
-        cx.notify();
-    }
-
-    fn toggle_results(&mut self, _: &ToggleResults, _: &mut Window, cx: &mut Context<Self>) {
-        self.results_open = !self.results_open;
-        if self.results_open {
-            self.review_panel.open = false;
+            self.bottom.open = false;
         }
         cx.notify();
     }
@@ -559,7 +581,7 @@ impl KitApp {
 
     fn show_results(&mut self, title: String, rows: Vec<ResultRow>, cx: &mut Context<Self>) {
         self.results = Some(Results { title: title.into(), rows, loading: false, took: None });
-        self.results_open = true;
+        self.bottom.show(bottom::BottomTab::Results);
         cx.notify();
     }
 
@@ -594,12 +616,12 @@ impl KitApp {
     }
 
     fn open_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.index.clone() else {
-            self.flash("nog aan het indexeren…", cx);
+        let Some(index) = self.index().cloned() else {
+            self.flash(t("still indexing…"), cx);
             return;
         };
         self.palette_mode = mode;
-        self.palette_entries = palette::search(&index, mode, "", &self.recent, self.current());
+        self.palette_entries = palette::search(&index, mode, "", &self.workspace_recent(), self.workspace_current());
         self.palette.update(cx, |p, cx| p.set_query("", window, cx));
         cx.notify();
         if self.palette_open {
@@ -658,8 +680,8 @@ impl KitApp {
     }
 
     fn on_palette_query(&mut self, q: &str, cx: &mut Context<Self>) {
-        if let Some(index) = self.index.clone() {
-            self.palette_entries = palette::search(&index, self.palette_mode, q, &self.recent, self.current());
+        if let Some(index) = self.index().cloned() {
+            self.palette_entries = palette::search(&index, self.palette_mode, q, &self.workspace_recent(), self.workspace_current());
             cx.notify();
         }
     }
@@ -671,17 +693,19 @@ impl KitApp {
         let Some(e) = self.palette_entries.get(row).cloned() else { return };
         self.palette_open = false;
         window.close_dialog(cx);
-        self.jump(Loc { file: e.file, line: e.line, col: e.col }, window, cx);
+        self.jump(Loc { file: FileRef::workspace(e.file), line: e.line, col: e.col }, window, cx);
     }
 
     // ── rendering ─────────────────────────────────────────────────────────────
 
     fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
-        let Some(index) = &self.index else { return };
+        let Some(index) = self.index().cloned() else { return };
+        let expanded = crate::tree::expanded_ids(&self.tree_items);
         let saved = self.settings.workspace_index(&self.project).map(|i| &self.settings.workspaces[i]);
         let members = if saved.is_some() { self.project.members.as_slice() } else { &[] };
         self.repo_rows = Rc::new(saved.map(|ws| crate::tree::repository_ids(&index.root, ws)).unwrap_or_default());
-        let tree = crate::tree::build(index, members);
+        let tree = crate::tree::build(&index, members);
+        crate::tree::keep_expanded(&tree.items, &expanded);
         self.tree_icons = Rc::new(tree.icons);
         self.tree_files = Rc::new(tree.files);
         self.tree_items = tree.items;
@@ -718,7 +742,7 @@ impl KitApp {
         let repo_rows = self.repo_rows.clone();
         let tree_icons = self.tree_icons.clone();
         let tree_files = self.tree_files.clone();
-        tree(state, move |ix, entry, _selected, _window, cx| {
+        let tree = tree(state, move |ix, entry, _selected, _window, cx| {
             let item = entry.item();
             let file = tree_files.get(&item.id).copied();
             let repo = repo_rows.get(&item.id);
@@ -744,7 +768,7 @@ impl KitApp {
                     .child(icon).child(div().truncate().child(item.label.clone())))
                 .on_click(move |_, window, cx| {
                     let Some(file) = file else { return };
-                    view.update(cx, |this, cx| this.jump(Loc { file, line: 0, col: 0 }, window, cx));
+                    view.update(cx, |this, cx| this.jump(Loc { file: FileRef::workspace(file), line: 0, col: 0 }, window, cx));
                 })
         })
         .context_menu(move |_, entry, menu, window, cx| {
@@ -758,32 +782,42 @@ impl KitApp {
                     _ = owner.update(cx, |this, cx| this.add_folder_rule(rule.clone(), window, cx));
                 })
             };
-            let menu = menu.item(hide("Verbergen".into(), path));
+            let menu = menu.item(hide(t("Hide").into(), path));
             let compact_parents: Vec<_> = path.ancestors().skip(1)
                 .take_while(|p| !p.as_os_str().is_empty() && !folder_rows.contains_key(format!("dir:{}", p.display()).as_str()))
                 .map(Path::to_owned).collect();
             if compact_parents.is_empty() { return menu; }
-            menu.submenu("Bovenliggende map verbergen", window, cx, move |menu, _, _| {
+            menu.submenu(t("Hide parent folder"), window, cx, move |menu, _, _| {
                 compact_parents.iter().fold(menu, |m, path| m.item(hide(path.to_string_lossy().into_owned(), path)))
             })
         })
         .text_sm()
         .px_1()
         .text_color(cx.theme().sidebar_foreground)
-        .h_full()
+        .h_full();
+        let state = state.clone();
+        // ← on a file or a folded folder folds its parent, as in IntelliJ: select the
+        // parent and let the tree's own ← fold it. An open folder the tree folds itself.
+        div().size_full().child(tree).capture_action(move |_: &gpui_kit::base::actions::SelectLeft, _, cx| {
+            state.update(cx, |t, cx| {
+                let Some(ix) = t.selected_index() else { return };
+                let Some(entry) = t.entry(ix) else { return };
+                if entry.is_folder() && entry.is_expanded() {
+                    return;
+                }
+                let depth = entry.depth();
+                if let Some(parent) = (0..ix).rev().find(|i| t.entry(*i).is_some_and(|e| e.depth() < depth)) {
+                    t.set_selected_index(Some(parent), cx);
+                    t.scroll_to_item(parent, ScrollStrategy::Nearest);
+                }
+            });
+        })
     }
 
-    fn render_results(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if !self.results_open {
-            return None;
-        }
-        static EMPTY: std::sync::LazyLock<Results> = std::sync::LazyLock::new(|| Results {
-            title: "Nog geen resultaten — ⌥⌘B implementaties, ⌥F7 usages".into(),
-            rows: Vec::new(),
-            loading: false,
-            took: None,
-        });
-        let r = self.results.as_ref().unwrap_or(&EMPTY);
+    /// The Resultaten tab of the bottom panel: the last usages or implementations.
+    fn results_parts(&self, cx: &mut Context<Self>) -> bottom::TabParts {
+        let empty = Results { title: t("No results yet — ⌥⌘B implementations, ⌥F7 usages").into(), rows: Vec::new(), loading: false, took: None };
+        let r = self.results.as_ref().unwrap_or(&empty);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let mut list = v_flex().id("results-list").flex_1().overflow_y_scroll().px_1().pb_1();
@@ -816,37 +850,12 @@ impl KitApp {
             );
         }
         let took = r.took.map(|d| format!("{:.1} ms", d.as_secs_f64() * 1000.)).unwrap_or_default();
-        Some(
-            v_flex()
-                .h(px(280.))
-                .flex_none()
-                .border_t_1()
-                .border_color(theme.border)
-                .bg(theme.sidebar)
-                .child(
-                    h_flex()
-                        .px_3()
-                        .py_1()
-                        .gap_3()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(r.title.clone()))
-                        .when(r.loading, |d| d.child(div().text_xs().text_color(muted).child("…")))
-                        .child(div().text_xs().text_color(muted).child(took))
-                        .child(div().flex_1())
-                        .child(
-                            div()
-                                .id("close-results")
-                                .text_xs()
-                                .text_color(muted)
-                                .cursor_pointer()
-                                .child("esc ✕")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.results_open = false;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(list),
-        )
+        let info = h_flex()
+            .gap_3()
+            .child(div().text_sm().text_color(theme.foreground).child(r.title.clone()))
+            .when(r.loading, |d| d.child("…"))
+            .child(took);
+        bottom::TabParts { info: Some(info.into_any_element()), actions: None, body: list.into_any_element() }
     }
 
     /// An empty toolbar spot that moves the window (and zooms it on double click).
@@ -882,7 +891,7 @@ impl KitApp {
                     .ghost()
                     .small()
                     .icon(IconName::PanelLeft)
-                    .tooltip_with_action("Zijbalk", &ToggleSidebar, None)
+                    .tooltip_with_action(t("Sidebar"), &ToggleSidebar, None)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar_open = !this.sidebar_open;
                         cx.notify();
@@ -895,7 +904,7 @@ impl KitApp {
                     .small()
                     .icon(IconName::ArrowLeft)
                     .disabled(self.back.is_empty())
-                    .tooltip_with_action("Terug", &NavigateBack, None)
+                    .tooltip_with_action(t("Back"), &NavigateBack, None)
                     .on_click(cx.listener(|this, _, window, cx| this.navigate_back(&NavigateBack, window, cx))),
             )
             .child(
@@ -904,7 +913,7 @@ impl KitApp {
                     .small()
                     .icon(IconName::ArrowRight)
                     .disabled(self.forward.is_empty())
-                    .tooltip_with_action("Vooruit", &NavigateForward, None)
+                    .tooltip_with_action(t("Forward"), &NavigateForward, None)
                     .on_click(cx.listener(|this, _, window, cx| this.navigate_forward(&NavigateForward, window, cx))),
             )
     }
@@ -930,7 +939,6 @@ impl KitApp {
         let nav = (!self.sidebar_open).then(|| self.render_nav_buttons(false, window, cx));
         let tabs = if self.version_control { self.render_diff_tabs(cx) } else { self.render_tabs(cx).map(|t| t.into_any_element()) };
         let diff_mode = self.version_control.then(|| self.render_diff_mode_toggle(cx));
-        let results_open = self.results_open;
         let theme = cx.theme();
         self.drag_region("main-bar")
             .h(TOOLBAR_H)
@@ -948,23 +956,13 @@ impl KitApp {
             .children(tabs)
             .children(diff_mode)
             .child(
-                Button::new("toggle-results")
+                Button::new("toggle-bottom-panel")
                     .ghost()
                     .small()
                     .icon(IconName::PanelBottom)
-                    .selected(results_open)
-                    .tooltip_with_action("Resultaten", &ToggleResults, None)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_results(&ToggleResults, window, cx))),
-            )
-            .child(
-                Button::new("toggle-review")
-                    .ghost()
-                    .small()
-                    .icon(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::MessageSquareText))
-                    .when(!self.review.is_empty(), |b| b.label(self.review.notes().len().to_string()))
-                    .selected(self.review_panel.open)
-                    .tooltip_with_action("Review", &ToggleReview, None)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_review(&ToggleReview, window, cx))),
+                    .selected(self.bottom.open)
+                    .tooltip(t("Bottom panel"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_bottom_panel(cx))),
             )
     }
 
@@ -1013,9 +1011,11 @@ impl KitApp {
     fn breadcrumb(&self, cx: &App) -> Vec<(AnyElement, SharedString, Option<SharedString>)> {
         let project = self.project.name.clone();
         let folder = |cx: &App| gpui_kit::component::Icon::new(IconName::Folder).small().text_color(cx.theme().muted_foreground).into_any_element();
-        let mut out: Vec<(AnyElement, SharedString, Option<SharedString>)> = vec![(folder(cx), project.into(), None)];
-        let (Some(index), Some(f)) = (&self.index, self.current()) else { return out };
-        let path = index.files[f as usize].path.to_string_lossy().to_string();
+        let Some(f) = self.current() else { return vec![(folder(cx), project.into(), None)] };
+        let top = self.indexes.label(f.ix).cloned().unwrap_or(project.into());
+        let mut out: Vec<(AnyElement, SharedString, Option<SharedString>)> = vec![(folder(cx), top, None)];
+        let Some(index) = self.indexes.get(f.ix) else { return out };
+        let path = index.files[f.id as usize].path.to_string_lossy().to_string();
         let parts: Vec<&str> = path.split('/').collect();
         // The tree row for the first `k` path parts: collapsed chains (a/b/c, x.y.z) are one
         // row keyed by their last folder, so take the first existing row at or below it.
@@ -1035,7 +1035,7 @@ impl KitApp {
             out.push((icons::icon("module", cx), parts[k - 1].to_string().into(), dir_id(k)));
         }
         let file = parts.last().copied().unwrap_or_default().to_string();
-        out.push((icons::icon(icons::file_icon(index, f), cx), file.into(), Some(path.into())));
+        out.push((icons::icon(icons::file_icon(index, f.id), cx), file.into(), Some(path.into())));
         out
     }
 
@@ -1045,8 +1045,9 @@ impl KitApp {
         self.settings_open = false;
         let file_id: Option<SharedString> = self
             .current()
-            .zip(self.index.as_ref())
-            .map(|(f, index)| index.files[f as usize].path.to_string_lossy().to_string().into());
+            .filter(|f| f.ix == WORKSPACE)
+            .zip(self.index())
+            .map(|(f, index)| index.files[f.id as usize].path.to_string_lossy().to_string().into());
         if let Some(id) = id {
             if let Some(file_id) = file_id {
                 self.reveal_sidebar_item(&file_id, ScrollStrategy::Center, cx);
@@ -1066,24 +1067,24 @@ impl KitApp {
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let stats: SharedString = match (&self.index, &self.index_error) {
+        let stats: SharedString = match (self.index(), &self.index_error) {
             (_, Some(e)) => e.clone(),
-            (Some(i), _) => format!(
-                "{} bestanden · {} declaraties · geïndexeerd in {:.2} s",
-                i.files.len(),
-                i.decls.len(),
-                self.index_time.as_secs_f64()
+            (Some(i), _) => tf!(
+                "{files} files · {decls} declarations · indexed in {secs} s",
+                files = i.files.len(),
+                decls = i.decls.len(),
+                secs = format!("{:.2}", self.index_time.as_secs_f64())
             )
             .into(),
-            (None, _) => "indexeren…".into(),
+            (None, _) => t("indexing…").into(),
         };
         let mut hints = v_flex().gap_2();
         for (label, keys) in EMPTY_HINTS {
             hints = hints.child(
                 h_flex()
                     .gap_6()
-                    .child(div().w(px(160.)).text_right().text_color(muted).child(*label))
-                    .child(div().font_family(theme.mono_font_family.clone()).child(*keys)),
+                    .child(div().w(px(160.)).text_right().text_color(muted).child(t(label)))
+                    .child(div().font_family(theme.mono_font_family.clone()).child(t(keys))),
             );
         }
         v_flex()
@@ -1117,12 +1118,12 @@ impl KitApp {
     }
 }
 
-fn decl_row(index: &Index, id: DeclId) -> ResultRow {
+fn decl_row(index: &Index, ix: IndexId, id: DeclId) -> ResultRow {
     let d = index.decl(id);
     let path = index.files[d.file as usize].path.to_string_lossy();
     let container = d.container.map(|c| format!("{} · ", index.decl(c).name)).unwrap_or_default();
     ResultRow {
-        loc: Loc { file: d.file, line: d.line, col: d.col },
+        loc: Loc { file: FileRef { ix, id: d.file }, line: d.line, col: d.col },
         badge: Badge::Icon(icons::decl_icon(d.kind, index.files[d.file as usize].lang)),
         title: d.name.to_string().into(),
         detail: format!("{container}{}:{}", palette::short_path(&path), d.line + 1).into(),
@@ -1163,10 +1164,9 @@ impl Render for KitApp {
 
         let toolbar = self.render_toolbar(window, cx);
 
-        let results = self.render_results(cx);
         let crumbs = if self.version_control { None } else { self.render_breadcrumbs(cx) };
         let toast = self.render_toast(cx);
-        let review = self.render_review(cx);
+        let bottom = self.render_bottom_panel(cx);
         let note = self.render_note_popover(cx);
         let selection_button = self.render_selection_button(window, cx);
         let body = match self.active_tab() {
@@ -1185,9 +1185,8 @@ impl Render for KitApp {
             }
             None => self.render_empty(cx).into_any_element(),
         };
-        let code = v_flex()
+        let editor = v_flex()
             .size_full()
-            .child(toolbar)
             .child(
                 div()
                     .relative()
@@ -1201,9 +1200,16 @@ impl Render for KitApp {
                     .children(selection_button)
                     .children(note),
             )
-            .children(crumbs)
-            .children(results)
-            .children(review);
+            .children(crumbs);
+        let stage = match bottom {
+            Some(bottom) => v_resizable("kit-bottom")
+                .with_state(&self.bottom_split)
+                .child(editor.into_any_element())
+                .child(resizable_panel().size(px(280.)).size_range(px(120.)..px(900.)).child(bottom))
+                .into_any_element(),
+            None => editor.into_any_element(),
+        };
+        let code = v_flex().size_full().child(toolbar).child(div().flex_1().min_h_0().child(stage));
 
         let content = if self.settings_open { self.render_settings(window, cx).into_any_element() } else { code.into_any_element() };
         let main = if self.sidebar_open {

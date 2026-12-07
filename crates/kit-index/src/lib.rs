@@ -132,6 +132,8 @@ pub struct FileInfo {
     pub lines: u32,
     pub bytes: u32,
     pub error_nodes: u32,
+    /// Deleted (or unreadable) since an earlier build: kept so file ids stay put.
+    pub gone: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -180,6 +182,13 @@ const SKIP_DIRS: &[&str] = &[
     "generated",
 ];
 
+/// Whether a change to `path` can change an index: a source file outside the skipped
+/// and hidden folders.
+pub fn indexable(path: &Path) -> bool {
+    Lang::from_path(path).is_some()
+        && path.components().all(|c| c.as_os_str().to_str().is_none_or(|n| !SKIP_DIRS.contains(&n) && !(n.starts_with('.') && n.len() > 1 && n != "..")))
+}
+
 pub fn walk(root: &Path) -> Vec<PathBuf> {
     let (tx, rx) = std::sync::mpsc::channel();
     ignore::WalkBuilder::new(root)
@@ -222,6 +231,16 @@ impl Index {
     /// Index only the `members` folders under `root` (all of `root` when empty); paths stay
     /// relative to `root`, so several repos share one index and resolve across each other.
     pub fn build_scoped(root: &Path, members: &[PathBuf]) -> anyhow::Result<Index> {
+        Self::build_from(root, members, None)
+    }
+
+    /// The same folders indexed again. A file keeps its id; a deleted one stays as a
+    /// `gone` entry, new ones come after.
+    pub fn rebuild(&self, members: &[PathBuf]) -> anyhow::Result<Index> {
+        Self::build_from(&self.root, members, Some(self))
+    }
+
+    fn build_from(root: &Path, members: &[PathBuf], previous: Option<&Index>) -> anyhow::Result<Index> {
         let root = root.canonicalize()?;
         let t0 = Instant::now();
         let paths = if members.is_empty() {
@@ -232,16 +251,23 @@ impl Index {
             paths.dedup();
             paths
         };
+        let mut rels: Vec<PathBuf> = paths.iter().map(|p| p.strip_prefix(&root).unwrap_or(p).to_path_buf()).collect();
+        if let Some(previous) = previous {
+            let known: std::collections::HashSet<&PathBuf> = previous.files.iter().map(|f| &f.path).collect();
+            let fresh: Vec<PathBuf> = rels.into_iter().filter(|p| !known.contains(p)).collect();
+            rels = previous.files.iter().map(|f| f.path.clone()).chain(fresh).collect();
+        }
         let walk_t = t0.elapsed();
 
         let t1 = Instant::now();
-        let results: Vec<extract::FileResult> = paths
-            .par_iter()
-            .filter_map(|p| {
-                let lang = Lang::from_path(p)?;
-                let src = std::fs::read_to_string(p).ok()?;
-                let rel = p.strip_prefix(&root).unwrap_or(p).to_path_buf();
-                Some(extract::extract_file(rel, lang, &src))
+        let results: Vec<extract::FileResult> = rels
+            .into_par_iter()
+            .filter_map(|rel| {
+                let lang = Lang::from_path(&rel)?;
+                Some(match std::fs::read_to_string(root.join(&rel)) {
+                    Ok(src) => extract::extract_file(rel, lang, &src),
+                    Err(_) => extract::FileResult::gone(rel, lang),
+                })
             })
             .collect();
         let parse_t = t1.elapsed();
@@ -279,6 +305,7 @@ impl Index {
                 lines: r.lines,
                 bytes: r.bytes,
                 error_nodes: r.error_nodes,
+                gone: r.gone,
             });
         }
         let mut by_name: HashMap<Box<str>, Vec<DeclId>> = HashMap::new();
@@ -339,7 +366,7 @@ impl Index {
     }
 
     pub fn file_by_path(&self, rel: &Path) -> Option<FileId> {
-        self.files.iter().position(|f| f.path == rel).map(|i| i as FileId)
+        self.files.iter().position(|f| f.path == rel && !f.gone).map(|i| i as FileId)
     }
 
     pub fn abs_path(&self, file: FileId) -> PathBuf {
@@ -424,6 +451,30 @@ pub fn kotlin_language() -> tree_sitter::Language {
 #[cfg(test)]
 mod scoped_tests {
     use super::*;
+
+    #[test]
+    fn a_rebuild_keeps_file_ids_and_sees_new_and_deleted_files() {
+        let root = std::env::temp_dir().join(format!("kit-rebuild-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("A.kt"), "class A\n").unwrap();
+        std::fs::write(root.join("C.kt"), "class C\n").unwrap();
+        let before = Index::build(&root).unwrap();
+        let c = before.file_by_path(Path::new("C.kt")).unwrap();
+
+        std::fs::remove_file(root.join("A.kt")).unwrap();
+        std::fs::write(root.join("B.kt"), "class B : C()\n").unwrap();
+        let after = before.rebuild(&[]).unwrap();
+        assert_eq!(after.file_by_path(Path::new("C.kt")), Some(c));
+        assert_eq!(after.file_by_path(Path::new("A.kt")), None);
+        assert!(after.lookup("A").is_empty());
+        let b = after.lookup("B")[0];
+        assert_eq!(after.decl(b).file as usize, 2, "a new file comes after the known ones");
+        assert_eq!(after.implementations(after.lookup("C")[0]).len(), 1);
+        let files: Vec<u32> = crate::fuzzy_files(&after, "kt", 10).into_iter().map(|(f, _)| f).collect();
+        assert!(!files.contains(&(before.file_by_path(Path::new("A.kt")).unwrap())), "a deleted file is not offered");
+        _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_workspace_indexes_only_its_repos_and_resolves_across_them() {

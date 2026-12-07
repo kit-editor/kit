@@ -45,7 +45,7 @@ pub fn build(index: &Index, members: &[PathBuf]) -> Tree {
             repos.insert(relative, Dir::default());
         }
     }
-    for (fid, f) in index.files.iter().enumerate() {
+    for (fid, f) in index.files.iter().enumerate().filter(|(_, f)| !f.gone) {
         let path = f.path.to_string_lossy();
         // Nested workspace members own their files independently of their parent repo.
         let owner = if repos.is_empty() { None } else { f.path.ancestors().skip(1).find(|p| repos.contains_key(p)) };
@@ -180,15 +180,41 @@ fn to_items(index: &Index, d: &Dir, prefix: &str, in_source: bool, tree: &mut Tr
 pub fn folder_pattern(raw: &str) -> Result<GlobMatcher, &'static str> {
     let path = raw.trim_end_matches('/');
     if path.is_empty() || path.starts_with('/') || path.split('/').any(|p| matches!(p, "" | "." | "..")) {
-        return Err("Gebruik een pad vanaf de projectmap, bijvoorbeeld **/build.");
+        return Err(crate::t("Use a path from the project folder, for example **/build."));
     }
     // A folder rule already includes its descendants. Ant's trailing /** also matches the folder itself.
     let path = path.strip_suffix("/**").unwrap_or(path);
     GlobBuilder::new(path).literal_separator(true).build().map(|g| g.compile_matcher())
-        .map_err(|_| "Ongeldig patroon. Gebruik bijvoorbeeld **/build of modules/*/cache.")
+        .map_err(|_| crate::t("Invalid pattern. Use for example **/build or modules/*/cache."))
 }
 
 /// Clones share each row's expansion state with the original tree.
+/// The folders open in `items`.
+pub fn expanded_ids(items: &[TreeItem]) -> std::collections::HashSet<SharedString> {
+    fn walk(items: &[TreeItem], out: &mut std::collections::HashSet<SharedString>) {
+        for item in items {
+            if item.is_expanded() {
+                out.insert(item.id.clone());
+            }
+            walk(&item.children, out);
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    walk(items, &mut out);
+    out
+}
+
+/// Open the folders of `items` named in `ids` (a rebuilt tree keeps what was open).
+pub fn keep_expanded(items: &[TreeItem], ids: &std::collections::HashSet<SharedString>) {
+    for item in items {
+        if ids.contains(&item.id) {
+            // A clone shares the item's state.
+            _ = item.clone().expanded(true);
+        }
+        keep_expanded(&item.children, ids);
+    }
+}
+
 pub fn visible_items(all: &[TreeItem], rules: &[FolderRule]) -> Vec<TreeItem> {
     let mut items = all.to_vec();
     if rules.is_empty() {

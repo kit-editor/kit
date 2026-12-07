@@ -1,14 +1,20 @@
 //! Version control, as IntelliJ's Commit window: pick a repository and one of its
-//! worktrees; the sidebar lists what is not committed there ("Wijzigingen", staged or
-//! not, and the unversioned files apart, collapsed), the file name coloured by status.
-//! Each file opens as a diff tab against `HEAD`, split or unified. The view has its own
-//! tabs; the code tabs stay as they were.
+//! worktrees; the sidebar lists what is not committed there, staged or not, the file
+//! name coloured by status (unversioned files red). Compared with a branch instead, it
+//! lists everything the worktree's branch changes since it left that one, as a pull
+//! request does. The user's groups (Settings › Version control) split the list; test
+//! code is hidden unless asked for.
+//! Each file opens as a diff tab, split or unified. The view has its own tabs; the code
+//! tabs stay as they were.
 
 use super::*;
-use crate::git::{self, Change, Changes, Status, Worktree};
+use crate::change_groups::{Class, Classifier};
+use crate::git::{self, Against, Base, Change, Changes, Status, Worktree};
+use std::collections::HashSet;
+use std::sync::Arc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Icon;
-use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffMode, DiffSide, DiffState};
+use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffLinePosition, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::menu::DropdownMenu as _;
 
 const MAX_DIFF_TABS: usize = 10;
@@ -20,6 +26,11 @@ pub struct RepoSummary {
     pub path: PathBuf,
     pub name: String,
     pub worktrees: Vec<(Worktree, Result<Changes, String>)>,
+    /// By worktree and path: test code or which group.
+    pub classes: HashMap<(PathBuf, String), Class>,
+    /// Local branches, then remote ones, most recent first.
+    pub branches: Vec<String>,
+    pub default_branch: Option<String>,
     pub error: Option<String>,
 }
 
@@ -37,14 +48,21 @@ impl RepoSummary {
 pub struct DiffTab {
     pub worktree: Worktree,
     pub change: Change,
-    state: Entity<DiffState>,
-    patch: Option<String>,
+    pub(super) against: Against,
+    pub(super) state: Entity<DiffState>,
+    pub(super) patch: Option<String>,
+    /// The index its files resolve in: the workspace's, or the worktree's own.
+    pub(super) ix: super::IndexId,
+    /// A new-side line to show once the patch is in.
+    pub(super) scroll_to: Option<usize>,
+    /// Each side parsed for navigation, on first use: `[new, old]`.
+    pub(super) sources: [Option<Option<Rc<super::diff_nav::DiffSource>>>; 2],
     message: Option<SharedString>,
     _load: Task<()>,
 }
 
 impl DiffTab {
-    fn abs_path(&self) -> PathBuf {
+    pub(super) fn abs_path(&self) -> PathBuf {
         self.worktree.path.join(&self.change.path)
     }
 
@@ -59,10 +77,18 @@ pub struct GitView {
     loaded: bool,
     repo: Option<PathBuf>,
     worktree: Option<PathBuf>,
-    changes_open: bool,
-    unversioned_open: bool,
-    tabs: Vec<DiffTab>,
-    active: Option<usize>,
+    /// What every worktree is compared with.
+    base: Base,
+    show_tests: bool,
+    /// Group sections folded away, by name.
+    collapsed: HashSet<String>,
+    pub(super) tabs: Vec<DiffTab>,
+    pub(super) active: Option<usize>,
+    /// The review note being written in a diff.
+    pub(super) note: Option<super::diff_notes::DiffNote>,
+    pub(super) pointer: super::diff_notes::DiffPointer,
+    /// The symbol under the pointer while ⌘ is down, underlined as a link.
+    pub(super) link: Option<super::diff_nav::DiffLink>,
     tab_scroll: ScrollHandle,
     _refresh: Option<Task<()>>,
     pub(super) _activation: Option<Subscription>,
@@ -76,15 +102,34 @@ impl Default for GitView {
             loaded: false,
             repo: None,
             worktree: None,
-            changes_open: true,
-            // IntelliJ keeps "Unversioned Files" folded: build output and the like.
-            unversioned_open: false,
+            base: Base::Head,
+            show_tests: false,
+            collapsed: HashSet::new(),
             tabs: Vec::new(),
             active: None,
+            note: None,
+            pointer: Default::default(),
+            link: None,
             tab_scroll: ScrollHandle::new(),
             _refresh: None,
             _activation: None,
         }
+    }
+}
+
+impl GitView {
+    /// The change to `file` (absolute) in worktree `wt`, when it has one.
+    pub(super) fn change_at(&self, wt: &Path, file: &Path) -> Option<(Worktree, Change)> {
+        let rel = file.strip_prefix(wt).ok()?.to_str()?;
+        self.repos.iter().flat_map(|r| &r.worktrees).filter(|(w, _)| w.path == wt).find_map(|(w, changes)| {
+            let changes = changes.as_ref().ok()?;
+            let change = changes.files.iter().chain(&changes.unversioned).find(|c| c.path == rel)?;
+            Some((w.clone(), change.clone()))
+        })
+    }
+
+    pub(super) fn loaded(&self) -> bool {
+        self.loaded
     }
 }
 
@@ -116,14 +161,22 @@ impl KitApp {
         self.selected().map(|(w, _)| w)
     }
 
+    /// What the files of worktree `wt` are compared with, as last read.
+    fn against_in(&self, wt: &Path) -> Against {
+        let changes = self.git.repos.iter().flat_map(|r| &r.worktrees).find(|(w, _)| w.path == wt).and_then(|(_, c)| c.as_ref().ok());
+        changes.map(|c| c.against.clone()).unwrap_or_default()
+    }
+
     /// Re-read every repository (worktrees and their changes), then the open diffs. Runs
     /// when the view opens, the window comes back, or on request.
     pub(super) fn git_refresh(&mut self, cx: &mut Context<Self>) {
         let repos = self.git_repos();
+        let classifier = Arc::new(Classifier::new(&self.settings.git));
+        let base = self.git.base.clone();
         self.git.loading = true;
         cx.notify();
         self.git._refresh = Some(cx.spawn(async move |this, cx| {
-            let summaries = cx.background_spawn(async move { summarize(repos) }).await;
+            let summaries = cx.background_spawn(async move { summarize(repos, &classifier, &base) }).await;
             _ = this.update(cx, |this, cx| {
                 this.git.repos = summaries;
                 this.git.loading = false;
@@ -152,7 +205,7 @@ impl KitApp {
     /// First time: the repo of the file being read, else the first with changes; in it,
     /// the main checkout if it has changes, else the first worktree that does.
     fn git_pick_initial(&mut self) {
-        let file = self.active_tab().and_then(|t| self.index.as_ref().map(|i| i.abs_path(t.file)));
+        let file = self.current().and_then(|f| self.file_path(f));
         let repos = &self.git.repos;
         let repo = file
             .as_ref()
@@ -182,6 +235,13 @@ impl KitApp {
         cx.notify();
     }
 
+    fn git_select_base(&mut self, base: Base, cx: &mut Context<Self>) {
+        if self.git.base != base {
+            self.git.base = base;
+            self.git_refresh(cx);
+        }
+    }
+
     // ── diff tabs ──────────────────────────────────────────────────────────────
 
     pub(super) fn diff_mode(&self) -> DiffMode {
@@ -198,14 +258,21 @@ impl KitApp {
     /// active one.
     fn add_diff(&mut self, change: Change, cx: &mut Context<Self>) -> Option<usize> {
         let wt = self.selected_worktree().cloned()?;
+        Some(self.add_diff_in(wt, change, cx))
+    }
+
+    /// The tab for `change` in `wt`, opened if needed, and made the active one.
+    pub(super) fn add_diff_in(&mut self, wt: Worktree, change: Change, cx: &mut Context<Self>) -> usize {
         if let Some(ix) = self.git.tabs.iter().position(|t| t.same(&wt.path, &change.path)) {
             self.git.active = Some(ix);
-            return Some(ix);
+            return ix;
         }
+        let ix = self.index_for_worktree(&wt, cx);
+        let against = self.against_in(&wt.path);
         let mode = self.diff_mode();
         let state = cx.new(|cx| DiffState::new(Vec::new(), cx).with_mode(mode).with_context_lines(Some(3)));
         let at = self.git.active.map_or(self.git.tabs.len(), |a| a + 1);
-        self.git.tabs.insert(at, DiffTab { worktree: wt, change, state, patch: None, message: None, _load: Task::ready(()) });
+        self.git.tabs.insert(at, DiffTab { worktree: wt, change, against, state, patch: None, ix, scroll_to: None, sources: Default::default(), message: None, _load: Task::ready(()) });
         let mut at = at;
         while self.git.tabs.len() > MAX_DIFF_TABS {
             // The tab furthest from the new one goes.
@@ -218,16 +285,16 @@ impl KitApp {
         self.load_diff(at, cx);
         self.git.active = Some(at);
         cx.notify();
-        Some(at)
+        at
     }
 
     fn load_diff(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(tab) = self.git.tabs.get_mut(ix) else { return };
-        let (dir, change) = (tab.worktree.path.clone(), tab.change.clone());
+        let (dir, change, against) = (tab.worktree.path.clone(), tab.change.clone(), tab.against.clone());
         let state = tab.state.downgrade();
         let key = (dir.clone(), change.path.clone());
         tab._load = cx.spawn(async move |this, cx| {
-            let patch = cx.background_spawn(async move { git::patch(&dir, &change) }).await;
+            let patch = cx.background_spawn(async move { git::patch(&dir, &change, &against) }).await;
             _ = this.update(cx, |this, cx| {
                 let Some(tab) = this.git.tabs.iter_mut().find(|t| t.same(&key.0, &key.1)) else { return };
                 match patch {
@@ -237,20 +304,31 @@ impl KitApp {
                         match DiffFile::parse(&p) {
                             Ok(files) => {
                                 tab.message = if files.is_empty() {
-                                    Some("Geen wijzigingen meer t.o.v. HEAD".into())
+                                    Some(match &tab.against.branch {
+                                        Some(b) => tf!("No changes since {branch} anymore", branch = b).into(),
+                                        None => t("No changes against HEAD anymore").into(),
+                                    })
                                 } else if files.iter().any(|f| f.is_binary()) {
-                                    Some("Binair bestand".into())
+                                    Some(t("Binary file").into())
                                 } else if files.iter().all(|f| !f.has_changes()) {
-                                    Some("Geen inhoudelijke wijziging (alleen rechten of witruimte)".into())
+                                    Some(t("No change in content (only permissions or whitespace)").into())
                                 } else {
                                     None
                                 };
                                 let files: Vec<DiffFile> = files.into_iter().map(|f| f.with_language(language)).collect();
-                                _ = state.update(cx, |s, cx| s.set_files(files, cx));
+                                let scroll_to = tab.scroll_to.take();
+                                _ = state.update(cx, |s, cx| {
+                                    s.set_files(files, cx);
+                                    let file = s.files().first().map(|f| f.path().clone());
+                                    if let (Some(line), Some(file)) = (scroll_to, file) {
+                                        s.scroll_to_line(DiffLinePosition::new(file, DiffSide::Modified, line), cx);
+                                    }
+                                });
                             }
-                            Err(e) => tab.message = Some(format!("Kan de diff niet lezen: {}", e.message()).into()),
+                            Err(e) => tab.message = Some(tf!("Cannot read the diff: {e}", e = e.message()).into()),
                         }
                         tab.patch = Some(p);
+                        tab.sources = Default::default();
                     }
                     Err(e) => tab.message = Some(e.into()),
                 }
@@ -260,26 +338,21 @@ impl KitApp {
     }
 
     /// After a refresh: re-read every open diff (only a changed patch is re-installed,
-    /// so scroll positions survive). A file that left the list keeps its tab.
+    /// so scroll positions survive), compared with what the list now is. A file that
+    /// left the list keeps its tab.
     fn git_reload_tabs(&mut self, cx: &mut Context<Self>) {
         for ix in 0..self.git.tabs.len() {
             let tab = &self.git.tabs[ix];
-            let fresh = self
-                .git
-                .repos
-                .iter()
-                .flat_map(|r| r.worktrees.iter())
-                .find(|(w, _)| w.path == tab.worktree.path)
-                .and_then(|(_, c)| c.as_ref().ok())
-                .and_then(|c| c.files.iter().chain(&c.unversioned).find(|f| f.path == tab.change.path).cloned());
-            if let Some(f) = fresh {
-                self.git.tabs[ix].change = f;
+            let changes = self.git.repos.iter().flat_map(|r| r.worktrees.iter()).find(|(w, _)| w.path == tab.worktree.path).and_then(|(_, c)| c.as_ref().ok());
+            let fresh = changes.and_then(|c| Some((c.files.iter().chain(&c.unversioned).find(|f| f.path == tab.change.path)?.clone(), c.against.clone())));
+            if let Some((change, against)) = fresh {
+                (self.git.tabs[ix].change, self.git.tabs[ix].against) = (change, against);
             }
             self.load_diff(ix, cx);
         }
     }
 
-    fn activate_diff(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activate_diff(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.git.tabs.get(ix) else { return };
         self.git.active = Some(ix);
         self.git.tab_scroll.scroll_to_item(ix);
@@ -289,15 +362,26 @@ impl KitApp {
     }
 
     pub(super) fn close_diff_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix >= self.git.tabs.len() {
-            return;
-        }
-        self.git.tabs.remove(ix);
-        self.git.active = match self.git.active {
-            _ if self.git.tabs.is_empty() => None,
-            Some(a) if a > ix => Some(a - 1),
-            Some(a) if a == ix => Some(ix.min(self.git.tabs.len() - 1)),
-            other => other,
+        self.close_diff_tabs(|i| i == ix, window, cx);
+    }
+
+    /// Close every diff tab `close` picks; if the active one goes, its neighbour takes over.
+    pub(super) fn close_diff_tabs(&mut self, close: impl Fn(usize) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        let was = self.git.active;
+        let active = was.and_then(|a| self.git.tabs.get(a)).map(|t| (t.worktree.path.clone(), t.change.path.clone()));
+        let mut i = 0;
+        self.git.tabs.retain(|_| {
+            i += 1;
+            !close(i - 1)
+        });
+        self.git.active = match active.and_then(|(wt, path)| self.git.tabs.iter().position(|t| t.same(&wt, &path))) {
+            Some(a) => Some(a),
+            None if self.git.tabs.is_empty() => None,
+            None => {
+                // The first tab left at or after where the active one was.
+                let gone_before = was.map_or(0, |a| (0..a).filter(|i| close(*i)).count());
+                Some(was.map_or(0, |a| a - gone_before).min(self.git.tabs.len() - 1))
+            }
         };
         if let Some(a) = self.git.active {
             self.activate_diff(a, window, cx);
@@ -346,13 +430,13 @@ impl KitApp {
     fn render_git_pickers(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let owner = cx.entity().downgrade();
         let repo = self.selected_repo();
-        let repo_label = repo.map(|r| r.name.clone()).unwrap_or_else(|| if self.git.loading { "Laden…".into() } else { "Geen repository".into() });
+        let repo_label = repo.map(|r| r.name.clone()).unwrap_or_else(|| if self.git.loading { t("Loading…").into() } else { t("No repository").into() });
         let repos: Vec<(PathBuf, String, usize)> = self.git.repos.iter().map(|r| (r.path.clone(), r.name.clone(), r.count())).collect();
         let selected_repo = self.git.repo.clone();
         let repo_menu = {
             let owner = owner.clone();
             picker_button("git-repo", Lucide::FolderGit2, repo_label, repo.map(|r| r.count()).filter(|n| *n > 0), cx)
-                .tooltip("Repository (gewijzigde bestanden, alle worktrees samen)")
+                .tooltip(t("Repository (changed files, all worktrees together)"))
                 .dropdown_menu(move |mut menu, _, _| {
                     for (path, name, count) in &repos {
                         let label = if *count > 0 { format!("{name}  ·  {count}") } else { name.clone() };
@@ -371,7 +455,7 @@ impl KitApp {
                 r.worktrees
                     .iter()
                     .map(|(w, c)| {
-                        let label = if w.main { format!("{}  (hoofdmap)", w.label()) } else { w.label() };
+                        let label = if w.main { tf!("{label}  (main folder)", label = w.label()) } else { w.label() };
                         (w.path.clone(), label, changed(c))
                     })
                     .collect()
@@ -391,66 +475,191 @@ impl KitApp {
                 }
                 menu
             });
-        v_flex().flex_none().px_2().pb_2().gap_1().child(repo_menu).when(wt.is_some(), |d| d.child(wt_menu))
+        let base_menu = wt.is_some().then(|| self.render_base_picker(cx));
+        v_flex().flex_none().px_2().pb_2().gap_1().child(repo_menu).when(wt.is_some(), |d| d.child(wt_menu)).children(base_menu)
     }
 
+    /// What the worktree is compared with: its last commit, or a branch it left.
+    fn render_base_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let owner = cx.entity().downgrade();
+        let repo = self.selected_repo();
+        let default = repo.and_then(|r| r.default_branch.clone());
+        let branches = repo.map(|r| r.branches.clone()).unwrap_or_default();
+        let since = |b: &str| tf!("Since {branch}", branch = b);
+        let label = match &self.git.base {
+            Base::Head => t("Uncommitted changes").to_string(),
+            Base::Default => since(default.as_deref().unwrap_or(t("the default branch"))),
+            Base::Branch(b) => since(b),
+        };
+        let current = self.git.base.clone();
+        picker_button("git-base", Lucide::GitCompare, label, None, cx)
+            .tooltip(t("Compare with: what is not committed, or everything this branch changed since it left another one, as in a pull request"))
+            .dropdown_menu(move |menu, _, _| {
+                let pick = |label: String, base: Base| {
+                    let owner = owner.clone();
+                    let checked = base == current;
+                    PopupMenuItem::new(label).checked(checked).on_click(move |_, _, cx| {
+                        _ = owner.update(cx, |this, cx| this.git_select_base(base.clone(), cx));
+                    })
+                };
+                let mut menu = menu.scrollable(true).max_h(px(420.)).item(pick(t("Uncommitted changes").into(), Base::Head));
+                if let Some(d) = &default {
+                    menu = menu.item(pick(tf!("Since {branch} (default branch)", branch = d), Base::Default));
+                }
+                if !branches.is_empty() {
+                    menu = menu.separator().label(t("Since branch"));
+                }
+                for b in &branches {
+                    menu = menu.item(pick(b.clone(), Base::Branch(b.clone())));
+                }
+                menu
+            })
+    }
+
+    /// A toolbar (counts, test code, refresh), the groups, then (pinned below them) how
+    /// many test files the list leaves out.
     fn render_changes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let muted = cx.theme().muted_foreground;
         let message = |text: String| div().px_4().py_6().text_sm().text_color(muted).child(text);
-        let list = v_flex().id("git-changes").flex_1().min_h_0().overflow_y_scroll().px_2().pb_2();
+        let mut list = v_flex().id("git-changes").flex_1().min_h_0().overflow_y_scroll().px_2().pb_2();
+        let pane = v_flex().flex_1().min_h_0();
         let changes = match (self.selected(), self.selected_repo().and_then(|r| r.error.clone())) {
-            (_, Some(e)) => return list.child(message(e)),
-            (None, _) if self.git.repos.is_empty() && self.git.loaded => return list.child(message("Geen git-repositories in dit project.".into())),
-            (None, _) => return list.child(message("Laden…".into())),
-            (Some((_, Err(e))), _) => return list.child(message(e.clone())),
+            (_, Some(e)) => return pane.child(self.changes_toolbar(None, cx)).child(list.child(message(e))),
+            (None, _) if self.git.repos.is_empty() && self.git.loaded => return pane.child(list.child(message(t("No git repositories in this project.").into()))),
+            (None, _) => return pane.child(list.child(message(t("Loading…").into()))),
+            (Some((_, Err(e))), _) => return pane.child(self.changes_toolbar(None, cx)).child(list.child(message(e.clone()))),
             (Some((_, Ok(c))), _) => c.clone(),
         };
+        let against = changes.against.clone();
+        let groups = &self.settings.git.groups;
+        let sorted = self.sort_changes(changes);
+        let toolbar = self.changes_toolbar(Some(&sorted), cx);
+        if sorted.production() == 0 {
+            let empty = match &against.branch {
+                Some(b) => tf!("No changes since {branch}", branch = b),
+                None => t("Nothing to commit").to_string(),
+            };
+            list = list.child(div().px_2().py_1().text_sm().text_color(muted).child(empty));
+        }
+        if groups.is_empty() {
+            list = self.change_rows(list, sorted.groups.into_iter().flatten().collect(), false, cx);
+        } else {
+            for (i, files) in sorted.groups.into_iter().enumerate() {
+                let name = groups.get(i).map_or(t("Other"), |g| g.name.as_str());
+                list = self.change_section(list, i, name, files, cx);
+            }
+        }
+        if self.git.show_tests && !sorted.tests.is_empty() {
+            list = self.change_section(list, usize::MAX, "Tests", sorted.tests.clone(), cx);
+        }
+        let hidden = (!self.git.show_tests && !sorted.tests.is_empty()).then(|| {
+            let n = sorted.tests.len();
+            let theme = cx.theme();
+            h_flex()
+                .id("git-tests-hidden")
+                .flex_none()
+                .px_4()
+                .py_2()
+                .gap_1()
+                .border_t_1()
+                .border_color(theme.border)
+                .text_xs()
+                .text_color(muted)
+                .child(Icon::new(Lucide::FlaskConical).xsmall())
+                .child(if n == 1 { tf!("{n} test file hidden", n = n) } else { tf!("{n} test files hidden", n = n) })
+                .child("·")
+                .child(div().text_color(theme.link).hover(|s| s.underline()).child(t("show")))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.git.show_tests = true;
+                    cx.notify();
+                }))
+        });
+        pane.child(toolbar).child(list).children(hidden)
+    }
+
+    /// How many files, the test-code toggle and refresh, above the groups.
+    fn changes_toolbar(&self, sorted: Option<&Sorted>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
+        let count = sorted.map(|s| {
+            let n = s.production();
+            if n == 1 { tf!("{n} file", n = n) } else { tf!("{n} files", n = n) }
+        });
         let refresh = Button::new("git-refresh")
             .xsmall()
             .ghost()
             .icon(Icon::new(Lucide::RefreshCw))
             .loading(self.git.loading)
-            .tooltip("Vernieuwen")
+            .tooltip(t("Refresh"))
             .on_click(cx.listener(|this, _, _, cx| this.git_refresh(cx)));
-        let mut list = list.child(self.group_header("git-group-changes", "Wijzigingen", changes.files.len(), self.git.changes_open, Some(refresh), cx, |g| &mut g.changes_open));
-        if self.git.changes_open {
-            if changes.files.is_empty() {
-                list = list.child(div().pl_7().py_1().text_sm().text_color(muted).child("Niets te committen"));
-            }
-            list = self.change_rows(list, "changed", changes.files, cx);
-        }
-        if !changes.unversioned.is_empty() {
-            list = list.child(self.group_header(
-                "git-group-unversioned",
-                "Niet-geversioneerde bestanden",
-                changes.unversioned.len(),
-                self.git.unversioned_open,
-                None,
-                cx,
-                |g| &mut g.unversioned_open,
-            ));
-            if self.git.unversioned_open {
-                list = self.change_rows(list, "unversioned", changes.unversioned, cx);
-            }
-        }
-        list
+        h_flex()
+            .flex_none()
+            .h(px(28.))
+            .px_3()
+            .gap_1()
+            .text_xs()
+            .text_color(muted)
+            .children(count)
+            .child(div().flex_1())
+            .children(sorted.map(|s| self.tests_toggle(s.tests.len(), cx)))
+            .child(refresh)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn group_header(
-        &self,
-        id: &'static str,
-        title: &'static str,
-        count: usize,
-        open: bool,
-        trailing: Option<Button>,
-        cx: &mut Context<Self>,
-        flag: fn(&mut GitView) -> &mut bool,
-    ) -> impl IntoElement + use<> {
+    /// The worktree's changes, tracked and unversioned together by path, split into
+    /// test code and the groups (the last one "Other").
+    fn sort_changes(&self, changes: Changes) -> Sorted {
+        let wt = self.git.worktree.clone().unwrap_or_default();
+        let classes = self.selected_repo().map(|r| &r.classes);
+        let mut all: Vec<Change> = changes.files.into_iter().chain(changes.unversioned).collect();
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        let n = self.settings.git.groups.len();
+        let mut sorted = Sorted { groups: vec![Vec::new(); n + 1], tests: Vec::new() };
+        for change in all {
+            let class = classes.and_then(|c| c.get(&(wt.clone(), change.path.clone()))).copied().unwrap_or_default();
+            if class.test {
+                sorted.tests.push(change);
+            } else {
+                sorted.groups[class.group.filter(|g| *g < n).unwrap_or(n)].push(change);
+            }
+        }
+        sorted
+    }
+
+    fn tests_toggle(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let show = self.git.show_tests;
+        let muted = cx.theme().muted_foreground;
+        Button::new("git-tests")
+            .xsmall()
+            .ghost()
+            .selected(show)
+            .tooltip(if show { t("Hide test code") } else { t("Show test code") })
+            .child(
+                h_flex()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(Icon::new(if show { Lucide::Eye } else { Lucide::EyeOff }).xsmall())
+                    .child(Icon::new(Lucide::FlaskConical).xsmall())
+                    .child(count.to_string()),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.git.show_tests = !this.git.show_tests;
+                cx.notify();
+            }))
+    }
+
+    /// A group's header and, unless folded, its files. Empty groups are left out.
+    fn change_section(&self, list: Stateful<Div>, ix: usize, name: &str, files: Vec<Change>, cx: &mut Context<Self>) -> Stateful<Div> {
+        if files.is_empty() {
+            return list;
+        }
+        let open = !self.git.collapsed.contains(name);
         let theme = cx.theme();
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
-        h_flex()
-            .id(id)
+        let key = name.to_string();
+        let count = files.len();
+        let header = h_flex()
+            .id(("git-section", ix))
             .h(px(26.))
             .px_1()
             .gap_1()
@@ -460,32 +669,33 @@ impl KitApp {
             .cursor_pointer()
             .hover(|s| s.bg(hover))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let f = flag(&mut this.git);
-                *f = !*f;
+                if !this.git.collapsed.remove(&key) {
+                    this.git.collapsed.insert(key.clone());
+                }
                 cx.notify();
             }))
             .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).small().text_color(muted))
-            .child(title)
-            .child(div().font_weight(FontWeight::NORMAL).text_xs().text_color(muted).child(format!("{count} {}", if count == 1 { "bestand" } else { "bestanden" })))
-            .child(div().flex_1())
-            .children(trailing)
+            .child(name.to_string())
+            .child(div().font_weight(FontWeight::NORMAL).text_xs().text_color(muted).child(count.to_string()));
+        let list = list.child(header);
+        if open { self.change_rows(list, files, true, cx) } else { list }
     }
 
-    fn change_rows(&self, mut list: Stateful<Div>, group: &'static str, files: Vec<Change>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn change_rows(&self, mut list: Stateful<Div>, files: Vec<Change>, nested: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = self.git.active.and_then(|a| self.git.tabs.get(a));
         let wt = self.git.worktree.clone();
         let total = files.len();
-        for (i, change) in files.into_iter().take(MAX_LISTED).enumerate() {
+        for change in files.into_iter().take(MAX_LISTED) {
             let selected = active.is_some_and(|t| Some(&t.worktree.path) == wt.as_ref() && t.change.path == change.path);
-            list = list.child(self.change_row((group, i), change, selected, cx));
+            list = list.child(self.change_row(change, selected, nested, cx));
         }
         if total > MAX_LISTED {
-            list = list.child(div().pl_7().py_2().text_xs().text_color(cx.theme().muted_foreground).child(format!("… en nog {} bestanden", total - MAX_LISTED)));
+            list = list.child(div().pl_7().py_2().text_xs().text_color(cx.theme().muted_foreground).child(tf!("… and {n} more files", n = total - MAX_LISTED)));
         }
         list
     }
 
-    fn change_row(&self, id: (&'static str, usize), change: Change, selected: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn change_row(&self, change: Change, selected: bool, nested: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (dir, name) = match change.path.trim_end_matches('/').rsplit_once('/') {
             Some((d, n)) => (Some(d.to_string()), n.to_string()),
             None => (None, change.path.trim_end_matches('/').to_string()),
@@ -507,9 +717,11 @@ impl KitApp {
             .children(added.filter(|n| *n > 0).map(|n| div().text_color(theme.success).child(format!("+{n}"))))
             .children(removed.filter(|n| *n > 0).map(|n| div().text_color(theme.danger).child(format!("−{n}"))));
         h_flex()
-            .id(id)
+            // By path: rows of different groups share one list, so an index would repeat.
+            .id(SharedString::from(format!("git-row:{}", change.path)))
             .h(px(26.))
-            .pl_6()
+            .when(nested, |d| d.pl_6())
+            .when(!nested, |d| d.pl_2())
             .pr_2()
             .gap_1p5()
             .rounded(px(6.))
@@ -539,7 +751,8 @@ impl KitApp {
             let detail = if dup { tab.change.path.rsplit('/').nth(1).map(str::to_string) } else { None };
             let icon = icons::icon(icons::ext_icon(Path::new(&names[ix])), cx);
             let color = status_color(tab.change.status, cx);
-            let tip: SharedString = format!("{}: {}\n{} — {}", tab.change.status.describe(), tab.change.path, tab.worktree.label(), tab.worktree.path.display()).into();
+            let since = tab.against.branch.as_ref().map(|b| format!("\n{}", tf!("Since {branch}", branch = b))).unwrap_or_default();
+            let tip: SharedString = format!("{}: {}\n{} — {}{since}", tab.change.status.describe(), tab.change.path, tab.worktree.label(), tab.worktree.path.display()).into();
             let theme = cx.theme();
             let (muted, fg, active_bg, hover) = (theme.muted_foreground, theme.foreground, theme.secondary_active, theme.list_hover);
             let close = div()
@@ -559,29 +772,29 @@ impl KitApp {
                     this.close_diff_at(ix, window, cx);
                 }))
                 .child(Icon::new(Lucide::X).size(px(12.)));
-            bar = bar.child(
-                h_flex()
-                    .id(("diff-tab", ix))
-                    .group("diff-tab")
-                    .flex_none()
-                    .h(px(30.))
-                    .pl_2p5()
-                    .pr_1()
-                    .gap_1p5()
-                    .rounded(px(7.))
-                    .when(active, |d| d.bg(active_bg))
-                    .when(!active, |d| d.hover(|s| s.bg(hover)))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .text_sm()
-                    .cursor_pointer()
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, _, window, cx| this.activate_diff(ix, window, cx)))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_diff_at(ix, window, cx)))
-                    .child(icon)
-                    .child(div().max_w(px(220.)).truncate().text_color(color).when(!active, |d| d.opacity(0.85)).child(names[ix].clone()))
-                    .children(detail.map(|p| div().text_xs().text_color(muted).child(p)))
-                    .child(close),
-            );
+            let el = h_flex()
+                .id(("diff-tab", ix))
+                .group("diff-tab")
+                .flex_none()
+                .h(px(30.))
+                .pl_2p5()
+                .pr_1()
+                .gap_1p5()
+                .rounded(px(7.))
+                .when(active, |d| d.bg(active_bg))
+                .when(!active, |d| d.hover(|s| s.bg(hover)))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .text_sm()
+                .cursor_pointer()
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| this.activate_diff(ix, window, cx)))
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_diff_at(ix, window, cx)))
+                .child(icon)
+                .child(div().max_w(px(220.)).truncate().text_color(color).when(!active, |d| d.opacity(0.85)).child(names[ix].clone()))
+                .children(detail.map(|p| div().text_xs().text_color(muted).child(p)))
+                .child(close);
+            let el = self.tab_behaviour(el, super::tab_strip::Strip::Diff, ix, self.git.tabs.len(), names[ix].clone().into(), cx);
+            bar = bar.child(el);
         }
         Some(bar.into_any_element())
     }
@@ -622,7 +835,7 @@ impl KitApp {
                 .justify_center()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("Kies links een gewijzigd bestand")
+                .child(t("Choose a changed file on the left"))
                 .into_any_element();
         };
         let notice = tab.message.clone().map(|m| div().flex_none().px_4().py_2().text_sm().text_color(theme.muted_foreground).border_b_1().border_color(theme.border).child(m));
@@ -645,7 +858,7 @@ impl KitApp {
                     .icon(Icon::new(Lucide::Code))
                     .label("Open in code")
                     .disabled(deleted)
-                    .tooltip("Open dit bestand in de codeview (⌘-klik op een regel springt ernaartoe)")
+                    .tooltip(t("Open this file in the code view (⌘-click on a symbol goes to its definition, elsewhere on a line to that line)"))
                     .on_click(move |_, window, cx| {
                         _ = owner.update(cx, |this, cx| this.open_in_code(path.clone(), None, window, cx));
                     })
@@ -658,7 +871,29 @@ impl KitApp {
                 let line = pos.line() as u32;
                 _ = owner.update(cx, |this, cx| this.open_in_code(path.clone(), Some(line), window, cx));
             });
-        v_flex().size_full().children(notice).child(div().flex_1().min_h_0().child(diff)).into_any_element()
+        let diff = self.with_diff_links(diff, cx);
+        let diff = self.with_diff_notes(diff, tab, cx);
+        let diff = div()
+            .flex_1()
+            .min_h_0()
+            .capture_any_mouse_down(cx.listener(Self::on_diff_mouse_down))
+            .capture_any_mouse_up(cx.listener(Self::on_diff_mouse_up))
+            .on_scroll(cx.listener(Self::on_diff_scroll))
+            .child(diff);
+        v_flex().size_full().children(notice).child(diff).into_any_element()
+    }
+}
+
+/// The worktree's changes as the list shows them.
+struct Sorted {
+    /// One list per group in the settings, then "Other".
+    groups: Vec<Vec<Change>>,
+    tests: Vec<Change>,
+}
+
+impl Sorted {
+    fn production(&self) -> usize {
+        self.groups.iter().map(Vec::len).sum()
     }
 }
 
@@ -700,8 +935,8 @@ fn status_color(status: Status, cx: &App) -> Hsla {
     rgb(hex).into()
 }
 
-/// Every repo's worktrees and their changes, one thread per repo.
-fn summarize(repos: Vec<PathBuf>) -> Vec<RepoSummary> {
+/// Every repo's worktrees and their changes since `base`, one thread per repo.
+fn summarize(repos: Vec<PathBuf>, classifier: &Classifier, base: &Base) -> Vec<RepoSummary> {
     std::thread::scope(|s| {
         let jobs: Vec<_> = repos
             .into_iter()
@@ -710,16 +945,25 @@ fn summarize(repos: Vec<PathBuf>) -> Vec<RepoSummary> {
                     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     match git::worktrees(&path) {
                         Ok(wts) => {
-                            let worktrees = wts
+                            let worktrees: Vec<_> = wts
                                 .into_iter()
                                 .map(|w| {
-                                    let c = git::changes(&w);
+                                    let c = git::resolve(&w.path, base).and_then(|a| git::changes(&w, a));
                                     (w, c)
                                 })
                                 .collect();
-                            RepoSummary { path, name, worktrees, error: None }
+                            let mut classes = HashMap::new();
+                            for (w, c) in &worktrees {
+                                let Ok(c) = c else { continue };
+                                for change in c.files.iter().chain(&c.unversioned) {
+                                    let class = classifier.classify(&change.path, || git::text(&w.path, change, &c.against));
+                                    classes.insert((w.path.clone(), change.path.clone()), class);
+                                }
+                            }
+                            let (branches, default_branch) = (git::branches(&path), git::default_branch(&path));
+                            RepoSummary { path, name, worktrees, classes, branches, default_branch, error: None }
                         }
-                        Err(e) => RepoSummary { path, name, worktrees: Vec::new(), error: Some(e) },
+                        Err(e) => RepoSummary { path, name, worktrees: Vec::new(), classes: HashMap::new(), branches: Vec::new(), default_branch: None, error: Some(e) },
                     }
                 })
             })

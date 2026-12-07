@@ -37,6 +37,9 @@ pub struct Settings {
     pub hidden_tree_folders: Vec<ProjectFolderRules>,
     /// Diffs side by side rather than unified.
     pub diff_split: bool,
+    /// How the version-control view sorts changed files.
+    pub git: crate::change_groups::GitSettings,
+    pub language: crate::i18n::Language,
 }
 
 /// A plain folder or set of workspace members shares its rules across sessions.
@@ -191,6 +194,8 @@ impl Default for Settings {
             workspaces: Vec::new(),
             hidden_tree_folders: Vec::new(),
             diff_split: false,
+            git: Default::default(),
+            language: Default::default(),
         }
     }
 }
@@ -298,6 +303,7 @@ impl Settings {
 
     /// Push these settings into the GPUI Kit theme (refreshes every window).
     pub fn apply(&self, window: &mut Window, cx: &mut App) {
+        crate::i18n::set(self.language);
         let (light, dark) = (self.resolve(ThemeMode::Light, cx), self.resolve(ThemeMode::Dark, cx));
         let theme = Theme::global_mut(cx);
         theme.light_theme = light;

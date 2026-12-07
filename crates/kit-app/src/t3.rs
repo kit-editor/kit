@@ -37,35 +37,53 @@ struct Row {
     updated_at: String,
 }
 
-/// The open (not settled) top-level threads of the T3 projects holding `dirs`, most recently
-/// active first. Fails only when no folder gave any thread and one of them failed.
-pub fn open_threads(dirs: &[PathBuf]) -> Result<Vec<Thread>, String> {
+/// What one look at the T3 projects found.
+#[derive(Debug, Default)]
+pub struct Scan {
+    /// The open (not settled) top-level threads, most recently active first.
+    pub threads: Vec<Thread>,
+    /// Folders in no T3 project: no need to ask about them again.
+    pub outside: Vec<PathBuf>,
+    /// The first other failure, when no folder gave a thread.
+    pub error: Option<String>,
+}
+
+/// The open threads of the T3 projects holding `dirs`; one `t3` process per folder, run side
+/// by side.
+pub fn scan(dirs: &[PathBuf]) -> Scan {
+    scan_via(&binary(), dirs)
+}
+
+fn scan_via(t3: &Path, dirs: &[PathBuf]) -> Scan {
     let lists: Vec<Result<Vec<Thread>, String>> = std::thread::scope(|s| {
-        let running: Vec<_> = dirs.iter().map(|d| s.spawn(move || list(d))).collect();
-        running.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("t3 liep vast".to_string()))).collect()
+        let running: Vec<_> = dirs.iter().map(|d| s.spawn(move || list(t3, d))).collect();
+        running.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(crate::t("t3 got stuck").to_string()))).collect()
     });
-    let mut threads: Vec<Thread> = Vec::new();
-    let mut error = None;
-    for list in lists {
+    let mut scan = Scan::default();
+    for (dir, list) in dirs.iter().zip(lists) {
         match list {
             Ok(found) => {
                 for t in found {
-                    if !threads.iter().any(|seen| seen.id == t.id) {
-                        threads.push(t);
+                    if !scan.threads.iter().any(|seen| seen.id == t.id) {
+                        scan.threads.push(t);
                     }
                 }
             }
+            Err(e) if e.starts_with(NO_PROJECT) => scan.outside.push(dir.clone()),
             Err(e) => {
-                error.get_or_insert(e);
+                scan.error.get_or_insert(e);
             }
         }
     }
-    if let (true, Some(e)) = (threads.is_empty(), error) {
-        return Err(e);
+    if !scan.threads.is_empty() {
+        scan.error = None;
     }
-    threads.sort_by(|a, b| b.updated.cmp(&a.updated));
-    Ok(threads)
+    scan.threads.sort_by(|a, b| b.updated.cmp(&a.updated));
+    scan
 }
+
+/// How `t3 thread list` says a folder is in no project.
+const NO_PROJECT: &str = "No T3 Code project matches";
 
 /// Queue `message` as the thread's next turn; a busy thread is not interrupted.
 pub fn send(thread: &str, message: &str) -> Result<(), String> {
@@ -76,14 +94,14 @@ fn send_via(t3: &Path, thread: &str, message: &str) -> Result<(), String> {
     run(t3, [OsStr::new("thread"), OsStr::new("send"), OsStr::new(thread), OsStr::new("-")], Some(message)).map(|_| ())
 }
 
-fn list(dir: &Path) -> Result<Vec<Thread>, String> {
-    let json = run(&binary(), [OsStr::new("thread"), OsStr::new("list"), OsStr::new("--json"), OsStr::new("--project"), dir.as_os_str()], None)?;
+fn list(t3: &Path, dir: &Path) -> Result<Vec<Thread>, String> {
+    let json = run(t3, [OsStr::new("thread"), OsStr::new("list"), OsStr::new("--json"), OsStr::new("--project"), dir.as_os_str()], None)?;
     let project = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     parse(&json, &project)
 }
 
 fn parse(json: &str, project: &str) -> Result<Vec<Thread>, String> {
-    let rows: Vec<Row> = serde_json::from_str(json).map_err(|e| format!("onverwachte uitvoer van t3: {e}"))?;
+    let rows: Vec<Row> = serde_json::from_str(json).map_err(|e| tf!("unexpected output from t3: {e}", e = e))?;
     Ok(rows
         .into_iter()
         .filter(|r| !r.settled && r.parent_thread_id.is_none())
@@ -106,20 +124,20 @@ fn run<'a>(t3: &Path, args: impl IntoIterator<Item = &'a OsStr>, stdin: Option<&
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| match e.kind() {
-            ErrorKind::NotFound => "t3 niet gevonden: is T3 Code geïnstalleerd?".to_string(),
-            _ => format!("kan t3 niet starten: {e}"),
+            ErrorKind::NotFound => crate::t("t3 not found: is T3 Code installed?").to_string(),
+            _ => tf!("cannot start t3: {e}", e = e),
         })?;
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        pipe.write_all(text.as_bytes()).map_err(|e| format!("kan niet naar t3 schrijven: {e}"))?;
+        pipe.write_all(text.as_bytes()).map_err(|e| tf!("cannot write to t3: {e}", e = e))?;
     }
-    let out = child.wait_with_output().map_err(|e| format!("t3 faalde: {e}"))?;
+    let out = child.wait_with_output().map_err(|e| tf!("t3 failed: {e}", e = e))?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     if out.status.success() {
         return Ok(stdout);
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
     let reason = stderr.lines().chain(stdout.lines()).map(str::trim).find(|l| !l.is_empty());
-    Err(reason.map_or_else(|| format!("t3 faalde ({})", out.status), str::to_string))
+    Err(reason.map_or_else(|| tf!("t3 failed ({status})", status = out.status), str::to_string))
 }
 
 /// T3 Code installs its CLI under `~/.t3/bin`, which an app started from the Dock has no
@@ -165,24 +183,50 @@ mod tests {
         assert_eq!(threads[0].updated, 1_796_632_046);
     }
 
+    /// An executable shell script `name` in `dir`.
+    fn stub(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_scan_merges_projects_and_remembers_folders_outside_t3() {
+        let dir = std::env::temp_dir().join(format!("kit-t3-scan-{}", std::process::id()));
+        let t3 = stub(
+            &dir,
+            "t3",
+            r#"case "$5" in
+  */api) echo '[{"threadId":"a","title":"A","updatedAt":"2026-12-07T08:00:00Z"},{"threadId":"b","title":"B","updatedAt":"2026-12-07T09:00:00Z"}]';;
+  */api/sub) echo '[{"threadId":"a","title":"A","updatedAt":"2026-12-07T08:00:00Z"}]';;
+  */docs) echo "No T3 Code project matches '$5'. Pass a project id or a path inside a project." >&2; exit 1;;
+  *) echo 'T3 Code is not running.' >&2; exit 1;;
+esac"#,
+        );
+        let at = |names: &[&str]| names.iter().map(|n| PathBuf::from("/p").join(n)).collect::<Vec<_>>();
+        let scan = scan_via(&t3, &at(&["api", "api/sub", "docs"]));
+        assert_eq!(scan.threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b", "a"], "newest first, once each");
+        assert_eq!(scan.outside, at(&["docs"]));
+        assert_eq!(scan.error, None);
+        let down = scan_via(&t3, &at(&["other"]));
+        assert_eq!((down.threads.len(), down.error.as_deref()), (0, Some("T3 Code is not running.")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn sending_pipes_the_message_and_reports_t3_errors() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("kit-t3-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let stub = |name: &str, body: &str| {
-            let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        };
+        let stub = |name: &str, body: &str| stub(&dir, name, body);
         let got = dir.join("got");
         let ok = stub("ok", &format!("echo \"$@\" > '{0}'; cat >> '{0}'", got.display()));
         send_via(&ok, "t1", "1. `A.kt:3`\n   hernoem").unwrap();
         assert_eq!(std::fs::read_to_string(&got).unwrap(), "thread send t1 -\n1. `A.kt:3`\n   hernoem");
         let busy = stub("busy", "echo 'Thread t1 not found.' >&2; exit 1");
         assert_eq!(send_via(&busy, "t1", "x"), Err("Thread t1 not found.".to_string()));
-        assert!(send_via(&dir.join("missing"), "t1", "x").unwrap_err().contains("niet gevonden"));
+        assert!(send_via(&dir.join("missing"), "t1", "x").unwrap_err().contains("not found"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

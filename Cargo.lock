@@ -3784,12 +3784,15 @@ name = "kit-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures",
  "globset",
  "gpui-kit",
  "image",
  "kit-index",
  "lsp-types",
  "mimalloc",
+ "notify",
+ "regex",
  "serde",
  "serde_json",
 ]

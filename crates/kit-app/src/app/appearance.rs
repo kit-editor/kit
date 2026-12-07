@@ -99,7 +99,7 @@ impl KitApp {
     }
 
     fn choose_backdrop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Kies afbeelding".into()) });
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(t("Choose image").into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Some(src) = picked.await.ok().and_then(|r| r.ok()).flatten().and_then(|p| p.into_iter().next()) else { return };
             _ = this.update_in(cx, |this, window, cx| match keep_copy(&src) {
@@ -108,7 +108,7 @@ impl KitApp {
                     t.backdrop = Some(Backdrop { image, ..old });
                 }),
                 Err(e) => {
-                    this.appearance.notice = Some((format!("Afbeelding niet geladen: {e}").into(), true));
+                    this.appearance.notice = Some((tf!("Image not loaded: {e}", e = e).into(), true));
                     cx.notify();
                 }
             });
@@ -117,7 +117,7 @@ impl KitApp {
     }
 
     fn import_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Importeer".into()) });
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(t("Import").into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Some(files) = picked.await.ok().and_then(|r| r.ok()).flatten() else { return };
             _ = this.update_in(cx, |this, window, cx| {
@@ -132,9 +132,9 @@ impl KitApp {
                 Catalog::reload(cx);
                 this.settings.apply(window, cx);
                 this.appearance.notice = Some(if failed.is_empty() {
-                    (format!("Geïmporteerd: {}", names.join(", ")).into(), false)
+                    (tf!("Imported: {names}", names = names.join(", ")).into(), false)
                 } else {
-                    (format!("Niet geïmporteerd: {}", failed.join("; ")).into(), true)
+                    (tf!("Not imported: {names}", names = failed.join("; ")).into(), true)
                 });
                 cx.notify();
             });
@@ -146,9 +146,9 @@ impl KitApp {
         let light = self.theme_grid(ThemeMode::Light, cx);
         let dark = self.theme_grid(ThemeMode::Dark, cx);
         v_flex()
-            .child(Self::section("Thema's", cx))
-            .child(Self::block("Licht", "Gebruikt in lichte modus", light, cx))
-            .child(Self::block("Donker", "Gebruikt in donkere modus", dark, cx))
+            .child(Self::section(t("Themes"), cx))
+            .child(Self::block(t("Light"), t("Used in light mode"), light, cx))
+            .child(Self::block(t("Dark"), t("Used in dark mode"), dark, cx))
     }
 
     fn theme_grid(&self, mode: ThemeMode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -214,7 +214,7 @@ impl KitApp {
         let shades = [-0.12, -0.08, -0.05, -0.03, 0.03, 0.06].map(|d| Hsla { l: (editor.l + d).clamp(0., 1.), ..editor }).to_vec();
         let reset = |id: &'static str, role: ColorRole, cx: &mut Context<Self>| {
             tweaks.color(role).map(|_| {
-                Self::link(id, "Herstel", cx).on_click(cx.listener(move |this, _, window, cx| this.edit_active_tweaks(window, cx, |t| t.set_color(role, None))))
+                Self::link(id, t("Reset"), cx).on_click(cx.listener(move |this, _, window, cx| this.edit_active_tweaks(window, cx, |t| t.set_color(role, None))))
             })
         };
         let editor_control = h_flex()
@@ -239,7 +239,7 @@ impl KitApp {
                         .ghost()
                         .small()
                         .icon(IconName::Close)
-                        .tooltip("Verwijder afbeelding")
+                        .tooltip(t("Remove image"))
                         .on_click(cx.listener(|this, _, window, cx| this.edit_active_tweaks(window, cx, |t| t.backdrop = None))),
                 )
             })
@@ -247,19 +247,19 @@ impl KitApp {
                 Button::new("backdrop-choose")
                     .outline()
                     .small()
-                    .label(if picture.is_some() { "Andere…" } else { "Kies afbeelding…" })
+                    .label(if picture.is_some() { t("Other…") } else { t("Choose image…") })
                     .on_click(cx.listener(|this, _, window, cx| this.choose_backdrop(window, cx))),
             );
         let slider = |state: &Entity<SliderState>| div().w(px(200.)).child(Slider::new(state));
 
         v_flex()
-            .child(Self::section_with("Aanpassen", format!("Alleen voor {name}"), cx))
-            .child(Self::row("Code-achtergrond", "Kleur achter de code", editor_control, cx))
-            .child(Self::row("Accentkleur", "Selectie, cursor, links en knoppen", accent_control, cx))
-            .child(Self::row("Achtergrondafbeelding", "Achter de code gedimd, achter de zijbalk vervaagd", picture_control, cx))
+            .child(Self::section_with(t("Customize"), tf!("Only for {name}", name = name), cx))
+            .child(Self::row(t("Code background"), t("Color behind the code"), editor_control, cx))
+            .child(Self::row(t("Accent color"), t("Selection, cursor, links and buttons"), accent_control, cx))
+            .child(Self::row(t("Background image"), t("Dimmed behind the code, blurred behind the sidebar"), picture_control, cx))
             .when(picture.is_some(), |d| {
-                d.child(Self::row("Zichtbaar achter code", "Laag houden zodat de code leesbaar blijft", slider(&self.appearance.code), cx))
-                    .child(Self::row("Zichtbaar achter zijbalk", "", slider(&self.appearance.panels), cx))
+                d.child(Self::row(t("Visible behind code"), t("Keep it low so the code stays readable"), slider(&self.appearance.code), cx))
+                    .child(Self::row(t("Visible behind sidebar"), "", slider(&self.appearance.panels), cx))
             })
     }
 
@@ -271,21 +271,21 @@ impl KitApp {
             .collect();
         let buttons = h_flex()
             .gap_2()
-            .child(Button::new("themes-folder").ghost().small().label("Open map").on_click(cx.listener(|_, _, _, _| {
+            .child(Button::new("themes-folder").ghost().small().label(t("Open folder")).on_click(cx.listener(|_, _, _, _| {
                 if let Some(dir) = themes::user_dir() {
                     _ = std::fs::create_dir_all(&dir);
                     _ = std::process::Command::new("/usr/bin/open").arg(dir).spawn();
                 }
             })))
-            .child(Button::new("themes-import").outline().small().label("Importeer…").on_click(cx.listener(|this, _, window, cx| this.import_theme(window, cx))));
+            .child(Button::new("themes-import").outline().small().label(t("Import…")).on_click(cx.listener(|this, _, window, cx| this.import_theme(window, cx))));
         let ui = cx.theme();
         let (muted, danger) = (ui.muted_foreground, ui.danger);
         let notice = self.appearance.notice.clone();
         v_flex()
-            .child(Self::section("Themabestanden", cx))
-            .child(Self::row("Thema importeren", "GPUI Kit- of Zed-thema (.json); Kit zet het in je themamap", buttons, cx))
+            .child(Self::section(t("Theme files"), cx))
+            .child(Self::row(t("Import theme"), t("GPUI Kit or Zed theme (.json); Kit puts it in your themes folder"), buttons, cx))
             .when_some(notice, |d, (msg, bad)| d.child(div().pb_2().text_sm().text_color(if bad { danger } else { muted }).child(msg)))
-            .children(errors.into_iter().map(move |e| div().pb_1().text_sm().text_color(danger).child(format!("Niet geladen: {e}"))))
+            .children(errors.into_iter().map(move |e| div().pb_1().text_sm().text_color(danger).child(tf!("Not loaded: {e}", e = e))))
     }
 
     fn section(title: &'static str, cx: &App) -> impl IntoElement + use<> {
@@ -329,10 +329,10 @@ impl KitApp {
 /// Copy the picture into Kit's own folder, so moving or deleting the original keeps it.
 fn keep_copy(src: &Path) -> Result<PathBuf, String> {
     image::image_dimensions(src).map_err(|e| e.to_string())?;
-    let home = std::env::var_os("HOME").ok_or("geen home-map")?;
+    let home = std::env::var_os("HOME").ok_or(t("no home folder"))?;
     let dir = PathBuf::from(home).join("Library/Application Support/Kit/backdrops");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let dst = dir.join(src.file_name().ok_or("geen bestandsnaam")?);
+    let dst = dir.join(src.file_name().ok_or(t("no file name"))?);
     if dst != src {
         std::fs::copy(src, &dst).map_err(|e| e.to_string())?;
     }

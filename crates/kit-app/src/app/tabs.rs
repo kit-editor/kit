@@ -10,7 +10,7 @@ use gpui_kit::component::input::FoldRange;
 pub const MAX_TABS: usize = 10;
 
 pub struct Tab {
-    pub file: FileId,
+    pub file: FileRef,
     pub editor: Entity<EditorState>,
     /// What ⌘-click needs to resolve symbols in this file.
     pub shared: Rc<RefCell<Shared>>,
@@ -25,29 +25,43 @@ impl KitApp {
         self.tabs.get(self.active?)
     }
 
-    pub(super) fn current(&self) -> Option<FileId> {
+    pub(super) fn current(&self) -> Option<FileRef> {
         self.active_tab().map(|t| t.file)
+    }
+
+    /// The open file, when it is one of the workspace's.
+    pub(super) fn workspace_current(&self) -> Option<FileId> {
+        self.current().filter(|f| f.ix == WORKSPACE).map(|f| f.id)
+    }
+
+    pub(super) fn workspace_recent(&self) -> Vec<FileId> {
+        self.recent.iter().filter(|f| f.ix == WORKSPACE).map(|f| f.id).collect()
+    }
+
+    /// Where `file` is on disk.
+    pub(super) fn file_path(&self, file: FileRef) -> Option<PathBuf> {
+        Some(self.indexes.get(file.ix)?.abs_path(file.id))
     }
 
     /// The tab for `file`, opening it (and closing the least recently used one past
     /// `MAX_TABS`) if needed. `None` if the file can't be read.
-    pub(super) fn ensure_tab(&mut self, file: FileId, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+    pub(super) fn ensure_tab(&mut self, file: FileRef, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
         if let Some(ix) = self.tabs.iter().position(|t| t.file == file) {
             return Some(ix);
         }
-        let index = self.index.clone()?;
-        let path = index.abs_path(file);
+        let index = self.indexes.get(file.ix).cloned()?;
+        let path = index.abs_path(file.id);
         let src = match std::fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) => {
-                self.flash(format!("kan {} niet lezen: {e}", path.display()), cx);
+                self.flash(tf!("cannot read {path}: {e}", path = path.display(), e = e), cx);
                 return None;
             }
         };
         let shared = Rc::new(RefCell::new(Shared { index: Some(index.clone()), current: None }));
         let editor = self.new_editor(&shared, highlighter_for(&path), src.clone(), window, cx);
         let imports = import_block(&src).map(|block| fold_imports(&editor, block, cx));
-        shared.borrow_mut().current = index.ctx_from_source(file, src);
+        shared.borrow_mut().current = index.ctx_from_source(file.id, src);
         let notes = Self::new_note_decorations(&editor, window, cx);
         // New tabs go right of the active one, like IntelliJ.
         let at = self.active.map_or(self.tabs.len(), |a| a + 1);
@@ -76,7 +90,7 @@ impl KitApp {
 
     /// The least recently shown tab, never `keep`.
     fn lru_tab(&self, keep: Option<usize>) -> Option<usize> {
-        let age = |f: FileId| self.recent.iter().position(|&r| r == f).map_or(-1, |p| p as isize);
+        let age = |f: FileRef| self.recent.iter().position(|&r| r == f).map_or(-1, |p| p as isize);
         (0..self.tabs.len()).filter(|&i| Some(i) != keep).min_by_key(|&i| age(self.tabs[i].file))
     }
 
@@ -125,10 +139,12 @@ impl KitApp {
         self.recent.retain(|&f| f != file);
         self.recent.push(file);
         self.tab_scroll.scroll_to_item(ix);
-        if let Some(index) = &self.index {
-            crate::recent_files::remember(&index.abs_path(file));
-            let id: SharedString = index.files[file as usize].path.to_string_lossy().to_string().into();
-            self.reveal_sidebar_item(&id, ScrollStrategy::Center, cx);
+        if let Some(index) = self.indexes.get(file.ix).cloned() {
+            crate::recent_files::remember(&index.abs_path(file.id));
+            if file.ix == WORKSPACE {
+                let id: SharedString = index.files[file.id as usize].path.to_string_lossy().to_string().into();
+                self.reveal_sidebar_item(&id, ScrollStrategy::Center, cx);
+            }
         }
         focus.focus(window, cx);
         cx.notify();
@@ -145,18 +161,20 @@ impl KitApp {
     }
 
     pub(super) fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix >= self.tabs.len() {
-            return;
-        }
-        let was_active = self.active == Some(ix);
-        self.tabs.remove(ix);
-        self.active = match self.active {
-            Some(a) if a > ix => Some(a - 1),
-            Some(a) if a == ix => None,
-            a => a,
-        };
-        if was_active {
-            // Like IntelliJ's "activate most recently opened tab".
+        self.close_code_tabs(|i| i == ix, window, cx);
+    }
+
+    /// Close every tab `close` picks; if the active one goes, the most recently used of
+    /// the rest takes over, like IntelliJ's "activate most recently opened tab".
+    pub(super) fn close_code_tabs(&mut self, close: impl Fn(usize) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active.and_then(|a| self.tabs.get(a)).map(|t| t.file);
+        let mut i = 0;
+        self.tabs.retain(|_| {
+            i += 1;
+            !close(i - 1)
+        });
+        self.active = active.and_then(|f| self.tabs.iter().position(|t| t.file == f));
+        if self.active.is_none() {
             let next = (0..self.tabs.len()).max_by_key(|&i| {
                 let f = self.tabs[i].file;
                 self.recent.iter().position(|&r| r == f).map_or(-1, |p| p as isize)
@@ -199,24 +217,21 @@ impl KitApp {
     /// The tabs, in the toolbar: rounded, the active one filled (like Zed / Safari). Empty
     /// space around them still drags the window.
     pub(super) fn render_tabs(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let index = self.index.clone()?;
         if self.tabs.is_empty() {
             return None;
         }
-        let names: Vec<String> = self
-            .tabs
-            .iter()
-            .map(|t| index.files[t.file as usize].path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
-            .collect();
+        let paths: Vec<PathBuf> = self.tabs.iter().map(|t| self.indexes.get(t.file.ix).map(|i| i.files[t.file.id as usize].path.clone()).unwrap_or_default()).collect();
+        let names: Vec<String> = paths.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).collect();
         let mut bar = h_flex().id("tabs").flex_1().min_w_0().h_full().gap_1().overflow_x_scroll().track_scroll(&self.tab_scroll);
         for (ix, tab) in self.tabs.iter().enumerate() {
             let active = self.active == Some(ix);
-            let path = index.files[tab.file as usize].path.to_string_lossy().to_string();
+            let path = paths[ix].to_string_lossy().to_string();
+            let branch = self.indexes.label(tab.file.ix).cloned();
             // Same file name twice: add the parent folder, as IntelliJ does.
             let parent = (names.iter().filter(|n| **n == names[ix]).count() > 1)
                 .then(|| path.rsplit('/').nth(1).map(str::to_string))
                 .flatten();
-            let icon = icons::icon(icons::file_icon(&index, tab.file), cx);
+            let icon = icons::icon(self.indexes.get(tab.file.ix).map_or("file", |index| icons::file_icon(index, tab.file.id)), cx);
             let theme = cx.theme();
             let (muted, fg, active_bg, hover) = (theme.muted_foreground, theme.foreground, theme.secondary_active, theme.list_hover);
             let close = div()
@@ -236,33 +251,37 @@ impl KitApp {
                     this.close_tab_at(ix, window, cx);
                 }))
                 .child(Icon::new(Lucide::X).size(px(12.)));
-            bar = bar.child(
-                h_flex()
-                    .id(("tab", ix))
-                    .group("tab")
-                    .flex_none()
-                    .h(px(30.))
-                    .pl_2p5()
-                    .pr_1()
-                    .gap_1p5()
-                    .rounded(px(7.))
-                    .when(active, |d| d.bg(active_bg).text_color(fg))
-                    .when(!active, |d| d.text_color(muted).hover(|s| s.bg(hover)))
-                    // Clicking a tab is not a window drag.
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .text_sm()
-                    .cursor_pointer()
-                    .tooltip({
-                        let path: SharedString = path.into();
-                        move |window, cx| gpui_kit::component::tooltip::Tooltip::new(path.clone()).build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| this.switch_to_tab(ix, window, cx)))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab_at(ix, window, cx)))
-                    .child(icon)
-                    .child(div().max_w(px(220.)).truncate().child(names[ix].clone()))
-                    .children(parent.map(|p| div().text_xs().text_color(muted).child(p)))
-                    .child(close),
-            );
+            let tab = h_flex()
+                .id(("tab", ix))
+                .group("tab")
+                .flex_none()
+                .h(px(30.))
+                .pl_2p5()
+                .pr_1()
+                .gap_1p5()
+                .rounded(px(7.))
+                .when(active, |d| d.bg(active_bg).text_color(fg))
+                .when(!active, |d| d.text_color(muted).hover(|s| s.bg(hover)))
+                // Clicking a tab is not a window drag.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .text_sm()
+                .cursor_pointer()
+                .tooltip({
+                    let path: SharedString = match &branch {
+                        Some(branch) => format!("{path} @ {branch}").into(),
+                        None => path.into(),
+                    };
+                    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(path.clone()).build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _, window, cx| this.switch_to_tab(ix, window, cx)))
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab_at(ix, window, cx)))
+                .child(icon)
+                .child(div().max_w(px(220.)).truncate().child(names[ix].clone()))
+                .children(parent.map(|p| div().text_xs().text_color(muted).child(p)))
+                .children(branch.map(|b| div().max_w(px(120.)).truncate().text_xs().text_color(muted).child(b)))
+                .child(close);
+            let tab = self.tab_behaviour(tab, super::tab_strip::Strip::Code, ix, self.tabs.len(), names[ix].clone().into(), cx);
+            bar = bar.child(tab);
         }
         Some(bar)
     }

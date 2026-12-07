@@ -58,22 +58,31 @@ Elk bestand opent in een tab (max. 10, zoals IntelliJ; de langst niet bekeken ta
 | ⌘⇧O / ⌘⇧N | ga naar bestand |
 | ⌥⌘O | ga naar symbool |
 | ⌘E / ⌘⇧E | recente bestanden |
-| ⌘-klik / ⌘B | ga naar definitie (op een declaratie: usages) |
+| ⌘-klik / ⌘B | ga naar definitie (op een declaratie: usages); ⌘-klik werkt ook in een diff van Versiebeheer, aan beide kanten |
 | ⌥⌘B | implementaties / overrides |
 | ⌥F7 | find usages |
 | ⌘[ / ⌘] (of ⌥⌘← / ⌥⌘→, of de terug/vooruit-knoppen van je muis) | terug / vooruit |
 | ⌘W / middelklik | tab sluiten |
+| rechtsklik op een tab | sluiten, andere tabs, alle tabs, tabs links of rechts sluiten (sleep een tab om de volgorde te wijzigen) |
 | ⌘⇧] / ⌘⇧[ (of ⌃→ / ⌃←) | volgende / vorige tab |
 | ⌘S | zijbalk aan/uit (aanpasbaar bij Instellingen → Sneltoetsen) |
 | ⌘3 | resultatenpaneel aan/uit |
-| ⌘⇧A (of de knop bij een selectie, of rechtsklik → Opmerking) | opmerking op de regel of selectie |
+| ⌘⇧A (of de knop bij een selectie, of rechtsklik → Opmerking) | opmerking op de regel of selectie, ook in een diff van Versiebeheer |
 | ⌘4 | reviewpaneel aan/uit |
 | ⌘, (of het tandwiel linksonder) | instellingen |
 | esc | instellingen of resultatenpaneel sluiten |
 
+Kit indexeert de repos van de workspace bij het openen en houdt de index daarna bij met een file watcher (FSEvents): na het opslaan van een bronbestand bouwt Kit de index op de achtergrond opnieuw op (de hele workspace duurt ongeveer een halve seconde), en open tabs en de geschiedenis blijven gewoon werken. Een gelinkte worktree is een andere checkout en krijgt zijn eigen index zodra je er een diff van opent. ⌘-klik in die diff zoekt in die worktree: een doel in een bestand dat de worktree wijzigt opent de diff van dat bestand, de rest opent in de codeview met de branch op de tab.
+
+In Versiebeheer verdeel je de gewijzigde bestanden over je eigen groepen, onder Instellingen → Versiebeheer. Een bestand komt in de eerste groep met een regel die past; wat nergens past komt onder Overig. Een patroon zonder `/` past op de bestandsnaam (`*Controller.kt`), een patroon met `/` op het pad in de repo (`knowledge-base/graphql/schema.graphql`). Met `contains` moet ook de inhoud op een regex passen (`*.kt contains @GraphType`). Testcode (standaard `**/src/test/**`, `*Test.kt`, `*IT.kt`, `*.spec.ts` en dergelijke) blijft verborgen tot je de testknop naast Wijzigingen aanzet. Onderaan zie je hoeveel testbestanden verborgen zijn.
+
+Onder de keuze van worktree kies je waarmee Versiebeheer vergelijkt. Standaard is dat wat niet gecommit is. Kies je de standaardbranch (wat `origin/HEAD` aanwijst, anders `main` of `master`) of een andere branch, dan zie je alles wat de branch van de worktree veranderde sinds hij van die branch vertrok, gecommit of niet, zoals een pull request het toont. Kit vergelijkt met de merge base, dus wat later op `main` bijkwam telt niet mee. De keuze geldt voor elke repo en worktree; met de standaardbranch vergelijkt elke repo met zijn eigen `main` of `master`.
+
+Kit is standaard Engelstalig; onder Settings → Appearance → Language kies je Nederlands. Nieuwe tekst in de code is Engels en gaat via `t("…")` of `tf!("…", naam = waarde)`; de Nederlandse vertaling staat in `crates/kit-app/src/i18n.rs`, en een test faalt als er een ontbreekt.
+
 Kit bewaart gebruikersgegevens in `~/Library/Application Support/Kit/`. In `settings.json` staan instellingen en workspaces, in `recent-projects.json` de recente projectmappen, in `recent-files.json` de laatste 200 bestandspaden en in `reviews/` per project de opmerkingen en wat je ervan naar T3 stuurde. ⌘E toont de recente bestanden uit de huidige projectindex.
 
-`KIT_DEBUG=1` logt navigatie naar stderr; `KIT_OPEN=pad:regel[,pad:regel…]` opent na het indexeren meteen die bestanden in tabs; `KIT_SETTINGS=bestand` gebruikt een ander settings-bestand; `KIT_PAGE=settings|shortcuts` start op die instellingenpagina.
+`KIT_DEBUG=1` logt navigatie naar stderr; `KIT_OPEN=pad:regel[,pad:regel…]` opent na het indexeren meteen die bestanden in tabs; `KIT_SETTINGS=bestand` gebruikt een ander settings-bestand; `KIT_PAGE=settings|projects|vcs|shortcuts` start op die instellingenpagina, `KIT_PAGE=git` in Versiebeheer.
 
 Iconen: JetBrains IntelliJ "New UI"-iconen (Apache-2.0), vastgepind op één intellij-community-commit via `scripts/fetch_icons.sh`.
 

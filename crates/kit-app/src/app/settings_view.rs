@@ -10,25 +10,26 @@ pub enum SettingsPage {
     #[default]
     Appearance,
     Projects,
+    Git,
     Shortcuts,
 }
 
 const CONTENT_MAX_W: Pixels = px(728.);
 
 const SHORTCUTS: &[(&str, &str)] = &[
-    ("Ga naar class", "⌘O  ·  ⌘N"),
-    ("Ga naar bestand", "⌘⇧O  ·  ⌘⇧N"),
-    ("Ga naar symbool", "⌥⌘O"),
-    ("Recente bestanden", "⌘E  ·  ⌘⇧E"),
-    ("Ga naar definitie", "⌘B  ·  ⌘-klik"),
-    ("Implementaties", "⌥⌘B"),
-    ("Find usages", "⌥F7"),
-    ("Terug / vooruit", "⌘[  ·  ⌘]  ·  muisknoppen"),
-    ("Tab sluiten", "⌘W  ·  middelklik"),
-    ("Volgende / vorige tab", "⌘⇧]  ·  ⌘⇧["),
-    ("Resultatenpaneel", "⌘3"),
-    ("Instellingen", "⌘,"),
-    ("Paneel of instellingen sluiten", "esc"),
+    (n("Go to class"), "⌘O  ·  ⌘N"),
+    (n("Go to file"), "⌘⇧O  ·  ⌘⇧N"),
+    (n("Go to symbol"), "⌥⌘O"),
+    (n("Recent files"), "⌘E  ·  ⌘⇧E"),
+    (n("Go to definition"), n("⌘B  ·  ⌘-click")),
+    (n("Implementations"), "⌥⌘B"),
+    (n("Find usages"), "⌥F7"),
+    (n("Back / forward"), n("⌘[  ·  ⌘]  ·  mouse buttons")),
+    (n("Close tab"), n("⌘W  ·  middle click")),
+    (n("Next / previous tab"), "⌘⇧]  ·  ⌘⇧["),
+    (n("Results panel"), "⌘3"),
+    (n("Settings"), "⌘,"),
+    (n("Close panel or settings"), "esc"),
 ];
 
 impl KitApp {
@@ -45,6 +46,7 @@ impl KitApp {
             self.appearance.notice = None;
             self.settings.apply(window, cx);
             self.appearance.sync(&self.settings, window, cx);
+            self.load_git_form(window, cx);
         }
         self.shortcut_recorder = None;
         self.shortcut_notice = None;
@@ -68,8 +70,10 @@ impl KitApp {
         let after = settings.workspace_index(&self.project).map(|i| &settings.workspaces[i]);
         let regroup = before.is_some() != after.is_some();
         let changed = before != after || self.settings.folder_rules(&self.project) != settings.folder_rules(&self.project);
+        let regroup_changes = self.settings.git != settings.git && self.git.loaded();
         self.settings = settings;
         if regroup { self.rebuild_tree(cx); } else if changed { self.refresh_visible_tree(cx); }
+        if regroup_changes { self.git_refresh(cx); }
         cx.notify();
     }
 
@@ -95,7 +99,7 @@ impl KitApp {
                     .ghost()
                     .icon(Icon::new(Lucide::GitPullRequest))
                     .selected(!self.settings_open && self.version_control)
-                    .tooltip("Versiebeheer")
+                    .tooltip(t("Version control"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.version_control = true;
                         this.show_settings(false, window, cx);
@@ -108,7 +112,7 @@ impl KitApp {
                     .ghost()
                     .icon(Icon::new(Lucide::Settings))
                     .selected(self.settings_open)
-                    .tooltip_with_action("Instellingen", &OpenSettings, None)
+                    .tooltip_with_action(t("Settings"), &OpenSettings, None)
                     .on_click(cx.listener(|this, _, window, cx| this.show_settings(true, window, cx))),
             )
     }
@@ -118,6 +122,7 @@ impl KitApp {
         let page = match self.settings_page {
             SettingsPage::Appearance => self.render_appearance(cx).into_any_element(),
             SettingsPage::Projects => self.render_projects(cx).into_any_element(),
+            SettingsPage::Git => self.render_git_settings(cx).into_any_element(),
             SettingsPage::Shortcuts => self.render_shortcuts(cx).into_any_element(),
         };
         let theme = cx.theme();
@@ -146,16 +151,20 @@ impl KitApp {
                 .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
                 .child(Icon::new(icon).small().text_color(theme.muted_foreground))
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.shortcut_recorder = None;
                     this.shortcut_notice = None;
                     this.settings_page = target;
+                    if target == SettingsPage::Git {
+                        this.load_git_form(window, cx);
+                    }
                     cx.notify();
                 }))
         };
-        let appearance = item("nav-appearance", Lucide::SunMoon, "Weergave", SettingsPage::Appearance, cx);
-        let projects = item("nav-projects", Lucide::FolderGit2, "Projecten", SettingsPage::Projects, cx);
-        let shortcuts = item("nav-shortcuts", Lucide::Keyboard, "Sneltoetsen", SettingsPage::Shortcuts, cx);
+        let appearance = item("nav-appearance", Lucide::SunMoon, t("Appearance"), SettingsPage::Appearance, cx);
+        let projects = item("nav-projects", Lucide::FolderGit2, t("Projects"), SettingsPage::Projects, cx);
+        let vcs = item("nav-vcs", Lucide::GitPullRequest, t("Version control"), SettingsPage::Git, cx);
+        let shortcuts = item("nav-shortcuts", Lucide::Keyboard, t("Shortcuts"), SettingsPage::Shortcuts, cx);
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -164,7 +173,7 @@ impl KitApp {
             .bg(theme.sidebar)
             .children(crate::backdrop::glass(point(px(0.), px(0.)), window, cx))
             .child(self.drag_region("settings-nav-bar").h(TOOLBAR_H).w_full().flex_none())
-            .child(div().px_4().pb_3().text_lg().font_weight(FontWeight::SEMIBOLD).child("Instellingen"))
+            .child(div().px_4().pb_3().text_lg().font_weight(FontWeight::SEMIBOLD).child(t("Settings")))
             .child(
                 v_flex()
                     .px_2()
@@ -172,6 +181,7 @@ impl KitApp {
                     .child(div().px_2().pt_2().pb_1().text_sm().text_color(theme.muted_foreground).child("App"))
                     .child(appearance)
                     .child(projects)
+                    .child(vcs)
                     .child(shortcuts),
             )
             .child(div().flex_1())
@@ -212,9 +222,9 @@ impl KitApp {
         let size = self.settings.code_font_size as i32;
         let cards = h_flex()
             .gap_3()
-            .child(self.mode_card(ColorMode::System, "Systeem", mode, cx))
-            .child(self.mode_card(ColorMode::Light, "Licht", mode, cx))
-            .child(self.mode_card(ColorMode::Dark, "Donker", mode, cx));
+            .child(self.mode_card(ColorMode::System, t("System"), mode, cx))
+            .child(self.mode_card(ColorMode::Light, t("Light"), mode, cx))
+            .child(self.mode_card(ColorMode::Dark, t("Dark"), mode, cx));
         let stepper = {
             let theme = cx.theme();
             h_flex()
@@ -249,14 +259,16 @@ impl KitApp {
         let themes = self.render_themes(cx);
         let customize = self.render_customize(cx);
         let files = self.render_theme_files(cx);
+        let language = self.language_picker(cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let border = theme.border;
         v_flex()
-            .child(Self::page_header("Weergave", "Thema, kleuren, achtergrond en lettergrootte", cx))
-            .child(div().pb_3().text_sm().font_weight(FontWeight::MEDIUM).child("Stijl"))
-            .child(Self::row("Kleurmodus", "Licht of donker, of volg je systeeminstelling", cards, cx))
-            .child(Self::row("Lettergrootte code", "Grootte van de code in de editor", stepper, cx))
+            .child(Self::page_header(t("Appearance"), t("Theme, colors, background, font size and language"), cx))
+            .child(div().pb_3().text_sm().font_weight(FontWeight::MEDIUM).child(t("Style")))
+            .child(Self::row(t("Color mode"), t("Light or dark, or follow your system setting"), cards, cx))
+            .child(Self::row(t("Code font size"), t("Size of the code in the editor"), stepper, cx))
+            .child(Self::row(t("Language"), t("The language of Kit's labels and messages"), language, cx))
             .child(themes)
             .child(customize)
             .child(files)
@@ -275,7 +287,7 @@ impl KitApp {
                             .id("reset-appearance")
                             .cursor_pointer()
                             .hover(|s| s.text_color(theme.foreground))
-                            .child("Standaard herstellen")
+                            .child(t("Restore defaults"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 // Per-theme tweaks have their own reset links; keep them.
                                 this.update_settings(window, cx, |s| {
@@ -288,6 +300,26 @@ impl KitApp {
                             })),
                     ),
             )
+    }
+
+    fn language_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let current = self.settings.language;
+        let mut picker = h_flex().gap_1();
+        for (language, name) in crate::i18n::Language::ALL {
+            picker = picker.child(
+                Button::new(name)
+                    .small()
+                    .when(language == current, |b| b.primary())
+                    .when(language != current, |b| b.outline())
+                    .label(name)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.update_settings(window, cx, |s| s.language = language);
+                        // Text built once (the window title, menus) follows on the next render.
+                        window.refresh();
+                    })),
+            );
+        }
+        picker
     }
 
     /// A miniature window in light, dark or split (system) colours.
@@ -364,12 +396,12 @@ impl KitApp {
                         this.shortcut_recorder = None;
                         this.shortcut_notice = None;
                     } else if !(key.modifiers.platform || key.modifiers.control || key.modifiers.alt) {
-                        this.shortcut_notice = Some("Gebruik ⌘, ⌃ of ⌥ in je combinatie.");
+                        this.shortcut_notice = Some(t("Use ⌘, ⌃ or ⌥ in your combination."));
                     } else if cx.key_bindings().borrow().all_bindings_for_input(std::slice::from_ref(key))
                         .iter().any(|b| !b.action().as_any().is::<ToggleSidebar>())
                         && !key.should_match(&KeybindingKeystroke::from_keystroke(Keystroke::parse("cmd-s").unwrap()))
                     {
-                        this.shortcut_notice = Some("Deze combinatie is al in gebruik.");
+                        this.shortcut_notice = Some(t("This combination is already in use."));
                     } else {
                         let binding = key.unparse(cx.platform_info().os);
                         this.shortcut_recorder = None;
@@ -388,7 +420,7 @@ impl KitApp {
         let theme = cx.theme();
         let recording = self.shortcut_recorder.is_some();
         let label = if recording {
-            "Druk een combinatie…".to_string()
+            t("Press a combination…").to_string()
         } else {
             cx.key_bindings().borrow().bindings().rev()
                 .find(|b| b.action().as_any().is::<ToggleSidebar>())
@@ -397,11 +429,11 @@ impl KitApp {
         };
         let change = Button::new("sidebar-shortcut").small().outline().label(label)
             .on_click(cx.listener(|this, _, window, cx| this.record_sidebar_shortcut(window, cx)));
-        let note = self.shortcut_notice.unwrap_or(if recording { "Esc om te annuleren" } else { "Klik om de combinatie te wijzigen" });
-        let mut list = v_flex().child(Self::row("Zijbalk", note, change, cx));
+        let note = self.shortcut_notice.unwrap_or(if recording { t("Esc to cancel") } else { t("Click to change the combination") });
+        let mut list = v_flex().child(Self::row(t("Sidebar"), note, change, cx));
         for (label, keys) in SHORTCUTS {
             list = list.child(Self::row(
-                label,
+                t(label),
                 "",
                 div()
                     .px_2()
@@ -410,12 +442,12 @@ impl KitApp {
                     .bg(theme.muted)
                     .text_sm()
                     .font_family(theme.mono_font_family.clone())
-                    .child(*keys),
+                    .child(t(keys)),
                 cx,
             ));
         }
         v_flex()
-            .child(Self::page_header("Sneltoetsen", "Toetscombinaties voor Kit op macOS", cx))
+            .child(Self::page_header(t("Shortcuts"), t("Key combinations for Kit on macOS"), cx))
             .child(list)
     }
 }

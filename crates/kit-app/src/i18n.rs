@@ -1,0 +1,367 @@
+//! English and Dutch. The code holds the English text; `t` gives the Dutch when the user
+//! picked Dutch (Settings › Appearance › Language). Text with values in it goes through
+//! `tf!`, with named placeholders: `tf!("{n} files", n = count)`.
+//!
+//! A test checks that every `t("…")`, `n("…")` and `tf!("…")` in the source has a Dutch
+//! entry below, and that every entry is still used.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    En,
+    Nl,
+}
+
+impl Language {
+    pub const ALL: [(Language, &'static str); 2] = [(Language::En, "English"), (Language::Nl, "Nederlands")];
+}
+
+static LANGUAGE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set(language: Language) {
+    LANGUAGE.store(language as u8, Ordering::Relaxed);
+}
+
+fn dutch() -> bool {
+    LANGUAGE.load(Ordering::Relaxed) == Language::Nl as u8
+}
+
+/// `en` in the user's language.
+pub fn t(en: &'static str) -> &'static str {
+    if dutch() { NL_MAP.get(en).copied().unwrap_or(en) } else { en }
+}
+
+/// Marks English text in a table for translation; `t` translates it where it is shown.
+pub const fn n(en: &'static str) -> &'static str {
+    en
+}
+
+/// `template` with each `{name}` replaced by its value.
+pub fn fill(template: &str, args: &[(&str, &dyn std::fmt::Display)]) -> String {
+    let mut out = template.to_string();
+    for (name, value) in args {
+        out = out.replace(&format!("{{{name}}}"), &value.to_string());
+    }
+    out
+}
+
+/// `tf!("{n} files", n = count)`: translated, then filled in.
+macro_rules! tf {
+    ($text:literal $(, $name:ident = $value:expr)* $(,)?) => {
+        $crate::i18n::fill($crate::i18n::t($text), &[$((stringify!($name), &$value as &dyn std::fmt::Display)),*])
+    };
+}
+
+static NL_MAP: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| NL.iter().copied().collect());
+
+static NL: &[(&str, &str)] = &[
+    // Navigation and the empty editor
+    ("Go to class", "Ga naar class"),
+    ("Go to file", "Ga naar bestand"),
+    ("Go to symbol", "Ga naar symbool"),
+    ("Recent files", "Recente bestanden"),
+    ("Go to definition", "Ga naar definitie"),
+    ("⌘B / ⌘-click", "⌘B / ⌘-klik"),
+    ("⌘B  ·  ⌘-click", "⌘B  ·  ⌘-klik"),
+    ("Implementations", "Implementaties"),
+    ("Find usages", "Find usages"),
+    ("Back / forward", "Terug / vooruit"),
+    ("⌘[  ·  ⌘]  ·  mouse buttons", "⌘[  ·  ⌘]  ·  muisknoppen"),
+    ("Close tab", "Tab sluiten"),
+    ("⌘W  ·  middle click", "⌘W  ·  middelklik"),
+    ("Next / previous tab", "Volgende / vorige tab"),
+    ("Results panel", "Resultatenpaneel"),
+    ("Close panel or settings", "Paneel of instellingen sluiten"),
+    ("Add comment", "Opmerking toevoegen"),
+    ("Review", "Review"),
+    ("Settings", "Instellingen"),
+    ("Go to class…   (⌘O)", "Ga naar class…   (⌘O)"),
+    ("Go to file…   (⌘⇧O)", "Ga naar bestand…   (⌘⇧O)"),
+    ("Go to symbol…   (⌥⌘O)", "Ga naar symbool…   (⌥⌘O)"),
+    ("Recent files…   (⌘E)", "Recente bestanden…   (⌘E)"),
+    ("{files} files · {decls} declarations · indexed in {secs} s", "{files} bestanden · {decls} declaraties · geïndexeerd in {secs} s"),
+    ("indexing…", "indexeren…"),
+    ("indexing failed: {e}", "indexeren mislukt: {e}"),
+    ("still indexing…", "nog aan het indexeren…"),
+    ("{name} is not in the index (only Kotlin, Java, TS and Vue)", "{name} zit niet in de index (alleen Kotlin, Java, TS en Vue)"),
+    ("no symbol under the cursor", "geen symbool onder de cursor"),
+    ("‘{name}’ comes from outside the code (library / JDK)", "‘{name}’ komt van buiten de code (bibliotheek / JDK)"),
+    ("‘{name}’ not found", "‘{name}’ niet gevonden"),
+    ("local · line {line}", "lokaal · regel {line}"),
+    ("Definitions of ‘{name}’ (ambiguous)", "Definities van ‘{name}’ (ambigu)"),
+    ("‘{name}’ is not a declaration from the index", "‘{name}’ is geen declaratie uit de index"),
+    ("no implementations of ‘{name}’", "geen implementaties van ‘{name}’"),
+    ("Implementations of ‘{name}’ — {n}", "Implementaties van ‘{name}’ — {n}"),
+    ("Usages of ‘{name}’ — searching…", "Usages van ‘{name}’ — zoeken…"),
+    ("Usages of ‘{name}’ — {n}", "Usages van ‘{name}’ — {n}"),
+    ("cannot read {path}: {e}", "kan {path} niet lezen: {e}"),
+    ("No results yet — ⌥⌘B implementations, ⌥F7 usages", "Nog geen resultaten — ⌥⌘B implementaties, ⌥F7 usages"),
+    // Toolbar, sidebar and tree
+    ("Sidebar", "Zijbalk"),
+    ("Back", "Terug"),
+    ("Forward", "Vooruit"),
+    ("Bottom panel", "Onderpaneel"),
+    ("Hide", "Verbergen"),
+    ("Hide parent folder", "Bovenliggende map verbergen"),
+    ("Ungrouped", "Zonder groep"),
+    ("Section options", "Sectieopties"),
+    ("Organize sidebar…", "Zijbalk organiseren…"),
+    ("Sort repositories by", "Sorteer repositories op"),
+    ("Manual order", "Handmatige volgorde"),
+    ("Alphabetical", "Alfabetisch"),
+    ("Last updated", "Laatst bijgewerkt"),
+    ("Use a path from the project folder, for example **/build.", "Gebruik een pad vanaf de projectmap, bijvoorbeeld **/build."),
+    ("Invalid pattern. Use for example **/build or modules/*/cache.", "Ongeldig patroon. Gebruik bijvoorbeeld **/build of modules/*/cache."),
+    // Tabs and the bottom panel
+    ("Close", "Sluiten"),
+    ("Close other tabs", "Andere tabs sluiten"),
+    ("Close all tabs", "Alle tabs sluiten"),
+    ("Close tabs to the left", "Tabs links sluiten"),
+    ("Close tabs to the right", "Tabs rechts sluiten"),
+    ("Results", "Resultaten"),
+    ("No tabs open. Open one via ▾.", "Geen tabbladen open. Open er een via ▾."),
+    ("Open tab", "Tabblad openen"),
+    // Review notes
+    ("Comment on selection…", "Opmerking bij selectie…"),
+    ("Comment on lines {lines}…", "Opmerking bij regels {lines}…"),
+    ("Comment on line {line}…", "Opmerking bij regel {line}…"),
+    ("open a file first", "open eerst een bestand"),
+    ("Comment for the agent…", "Opmerking voor de agent…"),
+    ("Comment", "Opmerking"),
+    ("{key} is not in the index (anymore)", "{key} staat niet (meer) in de index"),
+    ("⌘↵ saves, esc cancels", "⌘↵ bewaart, esc annuleert"),
+    ("Cancel", "Annuleer"),
+    ("Save", "Bewaar"),
+    ("Edit", "Bewerk"),
+    ("Delete", "Verwijder"),
+    ("Another comment", "Nog een opmerking"),
+    ("{notes} copied as Markdown", "{notes} gekopieerd als Markdown"),
+    ("Sending {notes} to ‘{thread}’…", "{notes} naar ‘{thread}’ sturen…"),
+    ("Sent {notes} to ‘{thread}’", "{notes} naar ‘{thread}’ gestuurd"),
+    ("sending failed: {e}", "versturen mislukt: {e}"),
+    ("Sent once", "1 keer verstuurd"),
+    ("Sent {n} times", "{n} keer verstuurd"),
+    ("{t} of {total} selected", "{t} van {total} geselecteerd"),
+    ("selection", "selectie"),
+    ("all", "alles"),
+    ("Copy {scope} as Markdown", "Kopieer {scope} als Markdown"),
+    ("Clear the history", "Wis de geschiedenis"),
+    ("Clear {scope}", "Wis {scope}"),
+    ("Send {scope} to an agent in T3", "Stuur {scope} naar een agent in T3"),
+    ("Send {notes} to…", "Stuur {notes} naar…"),
+    ("updating…", "bijwerken…"),
+    ("Fetching threads…", "Threads ophalen…"),
+    ("No open threads in T3 for your projects.", "Geen open threads in T3 voor je projecten."),
+    ("No comments yet. Select code and click Comment, or press ⌘⇧A.", "Nog geen opmerkingen. Selecteer code en klik op Opmerking, of druk ⌘⇧A."),
+    ("Nothing sent yet.", "Nog niets verstuurd."),
+    ("1 comment", "1 opmerking"),
+    ("{n} comments", "{n} opmerkingen"),
+    ("{location} (old)", "{location} (oud)"),
+    ("select text or lines in the diff", "selecteer tekst of regels in de diff"),
+    ("Code review from Kit, {count}. Paths are relative to `{root}`.", "Code review vanuit Kit, {count}. Paden zijn relatief aan `{root}`."),
+    (" (lines from before the change, as in `HEAD`)", " (regels van vóór de wijziging, zoals in `HEAD`)"),
+    ("Selection", "Selectie"),
+    ("just now", "net"),
+    ("{n} h", "{n} u"),
+    // T3
+    ("t3 got stuck", "t3 liep vast"),
+    ("unexpected output from t3: {e}", "onverwachte uitvoer van t3: {e}"),
+    ("t3 not found: is T3 Code installed?", "t3 niet gevonden: is T3 Code geïnstalleerd?"),
+    ("cannot start t3: {e}", "kan t3 niet starten: {e}"),
+    ("cannot write to t3: {e}", "kan niet naar t3 schrijven: {e}"),
+    ("t3 failed: {e}", "t3 faalde: {e}"),
+    ("t3 failed ({status})", "t3 faalde ({status})"),
+    // Version control
+    ("Modified", "Gewijzigd"),
+    ("New", "Nieuw"),
+    ("Deleted", "Verwijderd"),
+    ("Renamed", "Hernoemd"),
+    ("Unversioned", "Niet-geversioneerd"),
+    ("Conflict", "Conflict"),
+    ("An untracked folder: git shows the files in it once they are tracked.", "Een niet-gevolgde map: git toont de bestanden erin pas als ze gevolgd worden."),
+    ("The diff is too large to show ({mb} MB)", "De diff is te groot om te tonen ({mb} MB)"),
+    ("No changes against HEAD anymore", "Geen wijzigingen meer t.o.v. HEAD"),
+    ("Binary file", "Binair bestand"),
+    ("No change in content (only permissions or whitespace)", "Geen inhoudelijke wijziging (alleen rechten of witruimte)"),
+    ("Cannot read the diff: {e}", "Kan de diff niet lezen: {e}"),
+    ("Loading…", "Laden…"),
+    ("No repository", "Geen repository"),
+    ("Repository (changed files, all worktrees together)", "Repository (gewijzigde bestanden, alle worktrees samen)"),
+    ("{label}  (main folder)", "{label}  (hoofdmap)"),
+    ("No git repositories in this project.", "Geen git-repositories in dit project."),
+    ("Nothing to commit", "Niets te committen"),
+    ("No changes since {branch}", "Geen wijzigingen sinds {branch}"),
+    ("No changes since {branch} anymore", "Geen wijzigingen meer sinds {branch}"),
+    ("Since {branch}", "Sinds {branch}"),
+    ("Since {branch} (default branch)", "Sinds {branch} (standaardbranch)"),
+    ("Since branch", "Sinds branch"),
+    ("Uncommitted changes", "Niet-gecommitte wijzigingen"),
+    ("the default branch", "de standaardbranch"),
+    ("Compare with: what is not committed, or everything this branch changed since it left another one, as in a pull request", "Vergelijk met: wat niet gecommit is, of alles wat deze branch veranderde sinds hij van een andere vertrok, zoals in een pull request"),
+    ("This repository has no main or master branch.", "Deze repository heeft geen main- of master-branch."),
+    ("This repository has no branch {branch}.", "Deze repository heeft geen branch {branch}."),
+    ("This branch has no history in common with {branch}.", "Deze branch heeft geen gemeenschappelijke geschiedenis met {branch}."),
+    ("Other", "Overig"),
+    ("{n} test file hidden", "{n} testbestand verborgen"),
+    ("{n} test files hidden", "{n} testbestanden verborgen"),
+    ("show", "tonen"),
+    ("{n} file", "{n} bestand"),
+    ("{n} files", "{n} bestanden"),
+    ("Refresh", "Vernieuwen"),
+    ("Hide test code", "Testcode verbergen"),
+    ("Show test code", "Testcode tonen"),
+    ("… and {n} more files", "… en nog {n} bestanden"),
+    ("Choose a changed file on the left", "Kies links een gewijzigd bestand"),
+    ("Open this file in the code view (⌘-click on a symbol goes to its definition, elsewhere on a line to that line)", "Open dit bestand in de codeview (⌘-klik op een symbool gaat naar de definitie, elders op een regel naar die regel)"),
+    ("Invalid regex: {regex}", "Ongeldige regex: {regex}"),
+    ("Empty pattern", "Leeg patroon"),
+    ("Invalid pattern: {pattern}", "Ongeldig patroon: {pattern}"),
+    // Settings
+    ("Version control", "Versiebeheer"),
+    ("Appearance", "Weergave"),
+    ("Projects", "Projecten"),
+    ("Shortcuts", "Sneltoetsen"),
+    ("System", "Systeem"),
+    ("Light", "Licht"),
+    ("Dark", "Donker"),
+    ("Theme, colors, background, font size and language", "Thema, kleuren, achtergrond, lettergrootte en taal"),
+    ("Style", "Stijl"),
+    ("Color mode", "Kleurmodus"),
+    ("Light or dark, or follow your system setting", "Licht of donker, of volg je systeeminstelling"),
+    ("Code font size", "Lettergrootte code"),
+    ("Size of the code in the editor", "Grootte van de code in de editor"),
+    ("Language", "Taal"),
+    ("The language of Kit's labels and messages", "De taal van Kits labels en meldingen"),
+    ("Restore defaults", "Standaard herstellen"),
+    ("Use ⌘, ⌃ or ⌥ in your combination.", "Gebruik ⌘, ⌃ of ⌥ in je combinatie."),
+    ("This combination is already in use.", "Deze combinatie is al in gebruik."),
+    ("Press a combination…", "Druk een combinatie…"),
+    ("Esc to cancel", "Esc om te annuleren"),
+    ("Click to change the combination", "Klik om de combinatie te wijzigen"),
+    ("Key combinations for Kit on macOS", "Toetscombinaties voor Kit op macOS"),
+    ("Choose image", "Kies afbeelding"),
+    ("Image not loaded: {e}", "Afbeelding niet geladen: {e}"),
+    ("Import", "Importeer"),
+    ("Imported: {names}", "Geïmporteerd: {names}"),
+    ("Not imported: {names}", "Niet geïmporteerd: {names}"),
+    ("Themes", "Thema's"),
+    ("Used in light mode", "Gebruikt in lichte modus"),
+    ("Used in dark mode", "Gebruikt in donkere modus"),
+    ("Reset", "Herstel"),
+    ("Remove image", "Verwijder afbeelding"),
+    ("Other…", "Andere…"),
+    ("Choose image…", "Kies afbeelding…"),
+    ("Customize", "Aanpassen"),
+    ("Only for {name}", "Alleen voor {name}"),
+    ("Code background", "Code-achtergrond"),
+    ("Color behind the code", "Kleur achter de code"),
+    ("Accent color", "Accentkleur"),
+    ("Selection, cursor, links and buttons", "Selectie, cursor, links en knoppen"),
+    ("Background image", "Achtergrondafbeelding"),
+    ("Dimmed behind the code, blurred behind the sidebar", "Achter de code gedimd, achter de zijbalk vervaagd"),
+    ("Visible behind code", "Zichtbaar achter code"),
+    ("Keep it low so the code stays readable", "Laag houden zodat de code leesbaar blijft"),
+    ("Visible behind sidebar", "Zichtbaar achter zijbalk"),
+    ("Open folder", "Open map"),
+    ("Import…", "Importeer…"),
+    ("Theme files", "Themabestanden"),
+    ("Import theme", "Thema importeren"),
+    ("GPUI Kit or Zed theme (.json); Kit puts it in your themes folder", "GPUI Kit- of Zed-thema (.json); Kit zet het in je themamap"),
+    ("Not loaded: {e}", "Niet geladen: {e}"),
+    ("no home folder", "geen home-map"),
+    ("no file name", "geen bestandsnaam"),
+    ("contains no themes", "bevat geen themes"),
+    ("Group name", "Groepsnaam"),
+    ("Add", "Voeg toe"),
+    ("Name, e.g. Marcando", "Naam, bv. Marcando"),
+    ("Groups in the sidebar", "Groepen in de zijbalk"),
+    ("New group", "Nieuwe groep"),
+    ("Group {n}", "Groep {n}"),
+    ("Ungroup", "Groep opheffen"),
+    ("No group", "Geen groep"),
+    ("Folders with repos, and workspaces that index repos together", "Mappen met repos, en workspaces die repos samen indexeren"),
+    ("Hidden folders", "Verborgen mappen"),
+    ("Hide folders in the project tree. **/build hides every folder named build.", "Verberg mappen in de projectboom. **/build verbergt elke map met de naam build."),
+    ("Folder", "Map"),
+    ("Pattern", "Patroon"),
+    ("Remove rule", "Regel verwijderen"),
+    ("Add pattern", "Patroon toevoegen"),
+    ("Project folders", "Projectmappen"),
+    ("Folders that hold your repos, like ~/projects/work", "Mappen waarin je repos staan, zoals ~/projects/work"),
+    ("Open all", "Open alles"),
+    ("All repos in this folder as one workspace", "Alle repos in deze map als één workspace"),
+    ("Remove from the list (the folder itself stays)", "Verwijder uit de lijst (de map zelf blijft)"),
+    ("Add folder…", "Map toevoegen…"),
+    ("Repos indexed together: navigation works across repos", "Repos die samen geïndexeerd worden: navigatie werkt over repos heen"),
+    ("Open on startup", "Open bij opstarten"),
+    ("Remove workspace", "Verwijder workspace"),
+    ("New workspace", "Nieuwe workspace"),
+    ("Other folders", "Andere"),
+    ("Add a project folder first; its repos then show up here.", "Voeg eerst een projectmap toe; hier verschijnen dan de repos erin."),
+    ("None", "Geen"),
+    ("All", "Alles"),
+    ("Give each group its own name.", "Geef elke groep een eigen naam."),
+    ("The workspace was changed elsewhere. Cancel and open the editor again.", "De workspace is elders gewijzigd. Annuleer en open de editor opnieuw."),
+    ("{count} repo chosen", "{count} repo gekozen"),
+    ("{count} repos chosen", "{count} repos gekozen"),
+    ("Name, e.g. Controllers", "Naam, bv. Controllers"),
+    ("Give the group a name", "Geef de groep een naam"),
+    ("How the list of changes is grouped", "Hoe de lijst met wijzigingen is ingedeeld"),
+    ("Test code", "Testcode"),
+    ("What matches here is hidden in the list behind the test button. One pattern per line.", "Wat hier past, staat in de lijst verborgen achter de testknop. Eén patroon per regel."),
+    ("Groups", "Groepen"),
+    (
+        "A file goes to the first group with a rule that matches; the rest to Other. One rule per line. A pattern without / matches the file name (*Controller.kt), one with / the path in the repo (knowledge-base/graphql/schema.graphql, **/db/migration/**). With \"contains\" the file's text must match a regex as well: **/*.kt contains @GraphType.",
+        "Een bestand komt in de eerste groep met een regel die past; de rest onder Overig. Eén regel per lijn. Een patroon zonder / past op de bestandsnaam (*Controller.kt), met / op het pad in de repo (knowledge-base/graphql/schema.graphql, **/db/migration/**). Met \"contains\" moet ook de inhoud op een regex passen: **/*.kt contains @GraphType.",
+    ),
+    ("Higher: takes precedence", "Hoger: gaat voor"),
+    ("Lower", "Lager"),
+    ("Delete group", "Groep verwijderen"),
+    ("Add group", "Groep toevoegen"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_text_has_a_dutch_entry_and_every_entry_is_used() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let call = regex::Regex::new(r#"(?:\bt|\bn|\btf!)\(\s*"((?:[^"\\]|\\.)*)""#).unwrap();
+        let mut used = std::collections::BTreeSet::new();
+        let mut stack = vec![src];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("i18n.rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    for c in call.captures_iter(&text) {
+                        used.insert(c[1].replace("\\\"", "\"").replace("\\n", "\n").replace("\\\\", "\\"));
+                    }
+                }
+            }
+        }
+        let missing: Vec<_> = used.iter().filter(|k| !NL_MAP.contains_key(k.as_str())).collect();
+        assert!(missing.is_empty(), "no Dutch for: {missing:#?}");
+        let unused: Vec<_> = NL.iter().map(|(k, _)| *k).filter(|k| !used.contains(*k)).collect();
+        assert!(unused.is_empty(), "Dutch for text no longer used: {unused:#?}");
+        assert_eq!(NL_MAP.len(), NL.len(), "a key twice");
+    }
+
+    #[test]
+    fn placeholders_are_filled_in_either_language() {
+        assert_eq!(fill("{n} files · {n}", &[("n", &3)]), "3 files · 3");
+        for (en, nl) in NL {
+            let names = |s: &str| regex::Regex::new(r"\{(\w+)\}").unwrap().captures_iter(s).map(|c| c[1].to_string()).collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(names(en), names(nl), "same placeholders in {en:?}");
+        }
+    }
+}

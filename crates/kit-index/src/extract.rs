@@ -26,6 +26,13 @@ pub(crate) struct FileResult {
     pub lines: u32,
     pub bytes: u32,
     pub error_nodes: u32,
+    pub gone: bool,
+}
+
+impl FileResult {
+    pub fn gone(path: PathBuf, lang: Lang) -> Self {
+        Self { path, lang, package: "".into(), imports: Vec::new(), decls: Vec::new(), words: Vec::new(), lines: 0, bytes: 0, error_nodes: 0, gone: true }
+    }
 }
 
 pub fn language(lang: Lang) -> tree_sitter::Language {
@@ -246,6 +253,7 @@ pub(crate) fn extract_file(path: PathBuf, lang: Lang, src: &str) -> FileResult {
         bytes: src.len() as u32,
         error_nodes,
         path,
+        gone: false,
     }
 }
 

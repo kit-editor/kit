@@ -16,10 +16,10 @@ pub enum Mode {
 impl Mode {
     pub fn placeholder(self) -> &'static str {
         match self {
-            Mode::Class => "Ga naar class…   (⌘O)",
-            Mode::File => "Ga naar bestand…   (⌘⇧O)",
-            Mode::Symbol => "Ga naar symbool…   (⌥⌘O)",
-            Mode::Recent => "Recente bestanden…   (⌘E)",
+            Mode::Class => crate::t("Go to class…   (⌘O)"),
+            Mode::File => crate::t("Go to file…   (⌘⇧O)"),
+            Mode::Symbol => crate::t("Go to symbol…   (⌥⌘O)"),
+            Mode::Recent => crate::t("Recent files…   (⌘E)"),
         }
     }
 }

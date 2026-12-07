@@ -31,7 +31,7 @@ struct GroupDraft {
 
 impl GroupDraft {
     fn new(name: &str, existing: Option<&RepoGroup>, window: &mut Window, cx: &mut Context<KitApp>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Groepsnaam").default_value(name.to_owned()));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Group name")).default_value(name.to_owned()));
         let changes = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) { cx.notify(); }
         });
@@ -57,7 +57,7 @@ fn repo_name(p: &Path) -> String {
 
 impl KitApp {
     fn add_project_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some("Voeg toe".into()) });
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some(t("Add").into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Some(dirs) = picked.await.ok().and_then(|r| r.ok()).flatten() else { return };
             _ = this.update_in(cx, |this, window, cx| {
@@ -77,7 +77,7 @@ impl KitApp {
     pub(super) fn edit_workspace(&mut self, editing: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let original = editing.and_then(|i| self.settings.workspaces.get(i)).cloned();
         let existing = original.clone().unwrap_or_default();
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Naam, bv. Marcando").default_value(existing.name.clone()));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(t("Name, e.g. Marcando")).default_value(existing.name.clone()));
         let changes = cx.subscribe(&name, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) { cx.notify(); }
         });
@@ -151,12 +151,12 @@ impl KitApp {
 
     fn render_group_editor(&self, draft: &Draft, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut panel = v_flex().gap_2().child(h_flex().justify_between().items_center()
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Groepen in de zijbalk"))
-            .child(Button::new("new-repo-group").ghost().small().icon(Icon::new(Lucide::Plus)).label("Nieuwe groep")
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t("Groups in the sidebar")))
+            .child(Button::new("new-repo-group").ghost().small().icon(Icon::new(Lucide::Plus)).label(t("New group"))
                 .on_click(cx.listener(|this, _, window, cx| {
                     let Some(d) = this.workspace_draft.as_mut() else { return };
                     let names: BTreeSet<_> = d.groups.iter().map(|g| g.name.read(cx).value().trim().to_owned()).collect();
-                    let name = (1..).map(|n| format!("Groep {n}")).find(|name| !names.contains(name)).unwrap();
+                    let name = (1..).map(|n| tf!("Group {n}", n = n)).find(|name| !names.contains(name)).unwrap();
                     let mut group = GroupDraft::new(&name, None, window, cx);
                     while d.groups.iter().any(|g| g.key == group.key) { group.key.push('#'); }
                     d.layout.groups.push(RepoGroup { name: group.key.clone(), ..Default::default() });
@@ -182,7 +182,7 @@ impl KitApp {
                     let handle = drag.source(div().id(("group-grip", i)).cursor_grab().child(grip()));
                     let key = key.clone();
                     let el = el.child(handle).child(div().flex_1().child(Input::new(&group.name).small()))
-                        .child(Button::new(("group-remove", i)).ghost().small().icon(IconName::Close).tooltip("Groep opheffen")
+                        .child(Button::new(("group-remove", i)).ghost().small().icon(IconName::Close).tooltip(t("Ungroup"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(d) = &mut this.workspace_draft {
                                     d.layout.groups.retain(|g| g.name != key);
@@ -209,7 +209,7 @@ impl KitApp {
 
     fn repo_group_selector(&self, draft: &Draft, repo: &Path, i: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let current = draft.layout.groups.iter().find(|g| g.repos.iter().any(|p| p == repo)).map(|g| &g.name);
-        let mut choices = vec![(None, "Geen groep".to_owned())];
+        let mut choices = vec![(None, t("No group").to_owned())];
         choices.extend(draft.groups.iter().map(|g| (Some(g.key.clone()), g.name.read(cx).value().trim().to_owned())));
         let selected = choices.iter().position(|(key, _)| key.as_ref() == current).unwrap_or(0);
         let owner = cx.entity().downgrade();
@@ -254,7 +254,7 @@ impl KitApp {
         let folders = self.render_project_folders(cx);
         let workspaces = self.render_workspaces(cx);
         v_flex()
-            .child(Self::page_header("Projecten", "Mappen met repos, en workspaces die repos samen indexeren", cx))
+            .child(Self::page_header(t("Projects"), t("Folders with repos, and workspaces that index repos together"), cx))
             .child(self.render_hidden_folders(cx))
             .child(folders)
             .child(workspaces)
@@ -280,12 +280,12 @@ impl KitApp {
     fn render_hidden_folders(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let mut list = v_flex()
-            .child(Self::section_note("Verborgen mappen", "Verberg mappen in de projectboom. **/build verbergt elke map met de naam build.", cx))
+            .child(Self::section_note(t("Hidden folders"), t("Hide folders in the project tree. **/build hides every folder named build."), cx))
             .child(div().pb_2().text_sm().text_color(theme.muted_foreground).child(format!("Project: {}", self.project.name)));
         for (i, rule) in self.settings.folder_rules(&self.project).iter().cloned().enumerate() {
-            let detail = match &rule { FolderRule::Folder(_) => "Map", FolderRule::Pattern(_) => "Patroon" };
+            let detail = match &rule { FolderRule::Folder(_) => t("Folder"), FolderRule::Pattern(_) => t("Pattern") };
             let title = rule.value().to_owned();
-            let remove = Button::new(("hidden-remove", i)).ghost().small().icon(IconName::Close).tooltip("Regel verwijderen")
+            let remove = Button::new(("hidden-remove", i)).ghost().small().icon(IconName::Close).tooltip(t("Remove rule"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let project = this.project.clone();
                     this.update_settings(window, cx, |s| s.remove_folder_rule(&project, &rule));
@@ -294,14 +294,14 @@ impl KitApp {
         }
         list.child(h_flex().gap_2().items_center()
             .child(div().flex_1().min_w_0().child(Input::new(&self.folder_pattern_input).small()))
-            .child(Button::new("hidden-add").small().outline().label("Patroon toevoegen")
+            .child(Button::new("hidden-add").small().outline().label(t("Add pattern"))
                 .disabled(self.folder_pattern_input.read(cx).value().trim().is_empty())
                 .on_click(cx.listener(|this, _, window, cx| this.add_folder_pattern(window, cx)))))
             .when_some(self.folder_pattern_error, |d, error| d.child(div().pt_1().text_sm().text_color(theme.danger).child(error)))
     }
 
     fn render_project_folders(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut list = v_flex().child(Self::section_note("Projectmappen", "Mappen waarin je repos staan, zoals ~/projects/work", cx));
+        let mut list = v_flex().child(Self::section_note(t("Project folders"), t("Folders that hold your repos, like ~/projects/work"), cx));
         for (i, folder) in self.settings.project_folders.clone().into_iter().enumerate() {
             let repos = repos_in(&folder);
             let detail = format!("{} · {} repo{}", home_relative(&folder), repos.len(), if repos.len() == 1 { "" } else { "s" });
@@ -312,8 +312,8 @@ impl KitApp {
                     Button::new(("folder-open", i))
                         .ghost()
                         .small()
-                        .label("Open alles")
-                        .tooltip("Alle repos in deze map als één workspace")
+                        .label(t("Open all"))
+                        .tooltip(t("All repos in this folder as one workspace"))
                         .disabled(repos.is_empty())
                         .on_click(cx.listener(move |_, _, _, cx| {
                             if let Some(p) = Project::workspace(&name, &repos) {
@@ -326,7 +326,7 @@ impl KitApp {
                         .ghost()
                         .small()
                         .icon(IconName::Close)
-                        .tooltip("Verwijder uit de lijst (de map zelf blijft)")
+                        .tooltip(t("Remove from the list (the folder itself stays)"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.update_settings(window, cx, |s| _ = s.project_folders.remove(i));
                         })),
@@ -339,14 +339,14 @@ impl KitApp {
                     .outline()
                     .small()
                     .icon(Icon::new(Lucide::FolderPlus))
-                    .label("Map toevoegen…")
+                    .label(t("Add folder…"))
                     .on_click(cx.listener(|this, _, window, cx| this.add_project_folder(window, cx))),
             ),
         )
     }
 
     fn render_workspaces(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut list = v_flex().child(Self::section_note("Workspaces", "Repos die samen geïndexeerd worden: navigatie werkt over repos heen", cx));
+        let mut list = v_flex().child(Self::section_note("Workspaces", t("Repos indexed together: navigation works across repos"), cx));
         let editing = self.workspace_draft.as_ref().map(|d| d.editing);
         for (i, ws) in self.settings.workspaces.clone().into_iter().enumerate() {
             if editing == Some(Some(i)) {
@@ -360,7 +360,7 @@ impl KitApp {
             let project = ws.project();
             let title = ws.name.clone();
             let startup = Checkbox::new(("ws-startup", i))
-                .label("Open bij opstarten")
+                .label(t("Open on startup"))
                 .checked(ws.open_on_startup)
                 .on_click(cx.listener(move |this, on: &bool, window, cx| {
                     this.update_settings(window, cx, |s| s.set_workspace_startup(i, &ws, *on));
@@ -375,8 +375,8 @@ impl KitApp {
                         }
                     })),
                 )
-                .child(Button::new(("ws-edit", i)).ghost().small().label("Bewerk").on_click(cx.listener(move |this, _, window, cx| this.edit_workspace(Some(i), window, cx))))
-                .child(Button::new(("ws-remove", i)).ghost().small().icon(IconName::Close).tooltip("Verwijder workspace").on_click(cx.listener(move |this, _, window, cx| {
+                .child(Button::new(("ws-edit", i)).ghost().small().label(t("Edit")).on_click(cx.listener(move |this, _, window, cx| this.edit_workspace(Some(i), window, cx))))
+                .child(Button::new(("ws-remove", i)).ghost().small().icon(IconName::Close).tooltip(t("Remove workspace")).on_click(cx.listener(move |this, _, window, cx| {
                     this.workspace_draft = None;
                     this.update_settings(window, cx, |s| _ = s.workspaces.remove(i));
                 })));
@@ -392,7 +392,7 @@ impl KitApp {
                         .outline()
                         .small()
                         .icon(Icon::new(Lucide::Plus))
-                        .label("Nieuwe workspace")
+                        .label(t("New workspace"))
                         .on_click(cx.listener(|this, _, window, cx| this.edit_workspace(None, window, cx))),
                 ),
             )
@@ -410,12 +410,12 @@ impl KitApp {
         let listed: BTreeSet<&PathBuf> = groups.iter().flat_map(|(_, r)| r).collect();
         let others: Vec<PathBuf> = draft.layout.repos.iter().filter(|r| !listed.contains(r)).cloned().collect();
         if !others.is_empty() {
-            groups.push(("Andere".into(), others));
+            groups.push((t("Other folders").into(), others));
         }
 
         let mut body = v_flex().gap_4().child(Input::new(&draft.name).small()).child(self.render_group_editor(draft, cx));
         if groups.is_empty() {
-            body = body.child(div().text_sm().text_color(muted).child("Voeg eerst een projectmap toe; hier verschijnen dan de repos erin."));
+            body = body.child(div().text_sm().text_color(muted).child(t("Add a project folder first; its repos then show up here.")));
         }
         for (g, (label, repos)) in groups.into_iter().enumerate() {
             let all_on = repos.iter().all(|r| draft.layout.repos.contains(r));
@@ -440,7 +440,7 @@ impl KitApp {
                         h_flex()
                             .gap_3()
                             .child(div().text_sm().text_color(muted).child(label))
-                            .child(Self::link_el(("group-all", g), if all_on { "Geen" } else { "Alles" }, cx).on_click(cx.listener(move |this, _, _, cx| {
+                            .child(Self::link_el(("group-all", g), if all_on { t("None") } else { t("All") }, cx).on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_repos(toggle_all.clone(), !all_on, cx)
                             }))),
                     )
@@ -453,10 +453,10 @@ impl KitApp {
             !name.is_empty() && names.insert(name)
         });
         if !valid_names {
-            body = body.child(div().text_sm().text_color(danger).child("Geef elke groep een eigen naam."));
+            body = body.child(div().text_sm().text_color(danger).child(t("Give each group its own name.")));
         }
         if draft.conflict {
-            body = body.child(div().text_sm().text_color(danger).child("De workspace is elders gewijzigd. Annuleer en open de editor opnieuw."));
+            body = body.child(div().text_sm().text_color(danger).child(t("The workspace was changed elsewhere. Cancel and open the editor again.")));
         }
         let can_save = !draft.conflict && valid_names && !draft.layout.repos.is_empty() && !draft.name.read(cx).value().trim().is_empty();
         let count = draft.layout.repos.len();
@@ -464,12 +464,12 @@ impl KitApp {
             h_flex()
                 .gap_2()
                 .justify_end()
-                .child(div().flex_1().text_sm().text_color(muted).child(format!("{count} repo{} gekozen", if count == 1 { "" } else { "s" })))
-                .child(Button::new("ws-cancel").ghost().small().label("Annuleer").on_click(cx.listener(|this, _, _, cx| {
+                .child(div().flex_1().text_sm().text_color(muted).child(if count == 1 { tf!("{count} repo chosen", count = count) } else { tf!("{count} repos chosen", count = count) }))
+                .child(Button::new("ws-cancel").ghost().small().label(t("Cancel")).on_click(cx.listener(|this, _, _, cx| {
                     this.workspace_draft = None;
                     cx.notify();
                 })))
-                .child(Button::new("ws-save").primary().small().label("Bewaar").disabled(!can_save).on_click(cx.listener(|this, _, window, cx| this.save_workspace(window, cx)))),
+                .child(Button::new("ws-save").primary().small().label(t("Save")).disabled(!can_save).on_click(cx.listener(|this, _, window, cx| this.save_workspace(window, cx)))),
         );
         v_flex().py_4().border_t_1().border_color(border).child(body).into_any_element()
     }

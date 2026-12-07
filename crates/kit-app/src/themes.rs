@@ -135,9 +135,9 @@ impl Preview {
 pub fn import(src: &Path) -> Result<Vec<String>, String> {
     let text = std::fs::read_to_string(src).map_err(|e| e.to_string())?;
     let names = parse(&text)?.into_iter().map(|t| t.name.to_string()).collect();
-    let dir = user_dir().ok_or("geen home-map")?;
+    let dir = user_dir().ok_or(crate::t("no home folder"))?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let name = src.file_name().ok_or("geen bestandsnaam")?;
+    let name = src.file_name().ok_or(crate::t("no file name"))?;
     std::fs::write(dir.join(name), text).map_err(|e| e.to_string())?;
     Ok(names)
 }
@@ -149,7 +149,7 @@ pub fn parse(text: &str) -> Result<Vec<ThemeConfig>, String> {
     let set = if is_zed { from_zed(&value) } else { value };
     let set: ThemeSet = serde_json::from_value(set).map_err(|e| e.to_string())?;
     if set.themes.is_empty() {
-        return Err("bevat geen themes".into());
+        return Err(crate::t("contains no themes").into());
     }
     Ok(set.themes)
 }

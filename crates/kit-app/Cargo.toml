@@ -13,6 +13,9 @@ path = "src/main.rs"
 kit-index = { path = "../kit-index" }
 gpui-kit.workspace = true
 globset = "0.4"
+regex = "1"
+notify = "9"
+futures = "0.3"
 lsp-types.workspace = true
 anyhow.workspace = true
 mimalloc.workspace = true

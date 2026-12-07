@@ -12,8 +12,9 @@ use gpui_kit::component::input::{
 use gpui_kit::component::input::default_context_menu;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::native_menu::NativeMenu;
-use gpui_kit::base::Popover;
-use std::collections::BTreeSet;
+use gpui_kit::base::{ElementExt as _, Popover};
+use std::collections::{BTreeSet, HashSet};
+use std::time::{Duration, Instant};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -56,7 +57,7 @@ pub(super) struct NoteDecorations {
     _selection: Subscription,
 }
 
-/// The floating "Opmerking" button by a selection.
+/// The floating "Comment" button by a selection.
 #[derive(Default)]
 pub(super) struct SelectionButton {
     /// The selection and scroll it was last placed for: re-render only when one of them moves.
@@ -71,16 +72,16 @@ pub(super) fn editor_context_menu(editor: Entity<EditorState>) -> impl Fn(Native
         let st = editor.read(cx);
         let span = selection_span(st);
         let label = match span.cols {
-            Some(_) => "Opmerking bij selectie…".to_string(),
-            None if span.end > span.start => format!("Opmerking bij regels {}…", span.label()),
-            None => format!("Opmerking bij regel {}…", span.label()),
+            Some(_) => t("Comment on selection…").to_string(),
+            None if span.end > span.start => tf!("Comment on lines {lines}…", lines = span.label()),
+            None => tf!("Comment on line {line}…", line = span.label()),
         };
         default_context_menu(menu.menu(label, Box::new(Annotate)).separator(), st.context_menu_capabilities())
     }
 }
 
 pub(super) struct NotePopover {
-    file: FileId,
+    file: FileRef,
     /// What a new note covers; the popover lists the notes on `span.start`.
     span: Span,
     /// Bumped on every open, so the click that opens another popover does not count as a
@@ -121,10 +122,10 @@ impl KitApp {
     /// Show every open file's notes in its gutter; a file without notes gets its narrow
     /// gutter back.
     pub(super) fn sync_note_marks(&self, cx: &mut App) {
-        let Some(index) = &self.index else { return };
         let color = cx.theme().warning.opacity(0.28);
         for tab in &self.tabs {
-            let spans: Vec<Span> = self.review.in_file(&index.files[tab.file as usize].path).map(|n| n.span).collect();
+            let Some(key) = self.note_key(tab.file) else { continue };
+            let spans: Vec<Span> = self.review.in_file(&key).map(|n| n.span).collect();
             let src = tab.editor.read(cx).text().to_string();
             let highlights = spans
                 .iter()
@@ -140,19 +141,28 @@ impl KitApp {
         }
     }
 
-    fn notes_on(&self, file: FileId, line: u32) -> Vec<&Annotation> {
-        let Some(index) = &self.index else { return Vec::new() };
-        self.review.in_file(&index.files[file as usize].path).filter(|n| n.span.covers(line)).collect()
+    fn notes_on(&self, file: FileRef, line: u32) -> Vec<&Annotation> {
+        let Some(key) = self.note_key(file) else { return Vec::new() };
+        self.review.in_file(&key).filter(|n| n.span.covers(line)).collect()
+    }
+
+    /// How the review names `file`.
+    fn note_key(&self, file: FileRef) -> Option<PathBuf> {
+        Some(self.note_path(&self.file_path(file)?))
     }
 
     /// ⌘⇧A: a new note on the selection, or on the cursor's line.
     pub(super) fn annotate(&mut self, _: &Annotate, window: &mut Window, cx: &mut Context<Self>) {
+        if self.version_control {
+            self.annotate_diff(window, cx);
+            return;
+        }
         if let Some(draft) = self.note_popover.as_ref().and_then(|p| p.draft.as_ref()) {
             draft.input.read(cx).focus_handle(cx).focus(window, cx);
             return;
         }
         let Some(tab) = self.active_tab() else {
-            self.flash("open eerst een bestand", cx);
+            self.flash(t("open a file first"), cx);
             return;
         };
         let span = selection_span(tab.editor.read(cx));
@@ -161,7 +171,7 @@ impl KitApp {
         self.edit_note(None, window, cx);
     }
 
-    fn open_notes(&mut self, file: FileId, span: Span, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_notes(&mut self, file: FileRef, span: Span, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.iter().find(|t| t.file == file) else { return };
         let follow = cx.observe_in(&tab.editor, window, |this: &mut Self, _, window, cx| {
             if this.note_popover.is_some() {
@@ -180,18 +190,29 @@ impl KitApp {
             return;
         }
         let body = id.and_then(|id| self.review.get(id)).map(|n| n.body.clone()).unwrap_or_default();
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 14).placeholder("Opmerking voor de agent…").default_value(body));
-        let events = cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: true, .. } = event {
-                this.save_note(window, cx);
-            }
-        });
-        let focus = input.read(cx).focus_handle(cx);
-        window.defer(cx, move |window, cx| focus.focus(window, cx));
+        let (input, events) = Self::note_input(body, Self::save_note, window, cx);
         if let Some(p) = self.note_popover.as_mut() {
             p.draft = Some(Draft { id, input, _events: events });
         }
         cx.notify();
+    }
+
+    /// A focused text field for a note's body; ⌘↵ calls `save`.
+    pub(super) fn note_input(
+        body: String,
+        save: fn(&mut Self, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<TextareaState>, Subscription) {
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 14).placeholder(t("Comment for the agent…")).default_value(body));
+        let events = cx.subscribe_in(&input, window, move |this: &mut Self, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { secondary: true, .. } = event {
+                save(this, window, cx);
+            }
+        });
+        let focus = input.read(cx).focus_handle(cx);
+        window.defer(cx, move |window, cx| focus.focus(window, cx));
+        (input, events)
     }
 
     fn save_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,9 +224,9 @@ impl KitApp {
             match id {
                 Some(id) => self.review.edit(id, &body),
                 None => {
-                    let (Some(index), Some(tab)) = (&self.index, self.tabs.iter().find(|t| t.file == file)) else { return };
+                    let (Some(key), Some(tab)) = (self.note_key(file), self.tabs.iter().find(|t| t.file == file)) else { return };
                     let source = tab.editor.read(cx).text().to_string();
-                    self.review.add(&index.files[file as usize].path, span, &source, &body);
+                    self.review.add(&key, span, &source, &body);
                 }
             }
             self.sync_note_marks(cx);
@@ -213,7 +234,7 @@ impl KitApp {
         self.close_note_popover(window, cx);
     }
 
-    fn delete_note(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn delete_note(&mut self, id: u64, cx: &mut Context<Self>) {
         self.review.remove(&[id]);
         self.sync_note_marks(cx);
         if let Some(p) = &self.note_popover
@@ -261,8 +282,11 @@ impl KitApp {
     }
 
     /// A button under the caret while the editor has a selection: one click to write a note on it.
-    pub(super) fn render_selection_button(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.note_popover.is_some() || self.selection_button.dragging || self.version_control {
+    pub(super) fn render_selection_button(&self, window: &Window, cx: &mut Context<Self>) -> Option<Deferred> {
+        if self.version_control {
+            return self.render_diff_selection_button(cx);
+        }
+        if self.note_popover.is_some() || self.selection_button.dragging {
             return None;
         }
         let tab = self.active_tab()?;
@@ -278,6 +302,11 @@ impl KitApp {
         if !caret.input_bounds().contains(&at.center()) {
             return None;
         }
+        Some(self.note_button(point(at.left(), at.bottom() + px(4.)), cx))
+    }
+
+    /// "Opmerking ⌘⇧A" at `pos`: one click to write a note on the selection.
+    pub(super) fn note_button(&self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) -> Deferred {
         let theme = cx.theme();
         let button = h_flex()
             .id("note-from-selection")
@@ -295,20 +324,28 @@ impl KitApp {
             .cursor_pointer()
             .hover(|d| d.bg(theme.accent))
             .child(Icon::new(Lucide::MessageSquarePlus).size(px(14.)).text_color(theme.warning))
-            .child("Opmerking")
+            .child(t("Comment"))
             .child(div().text_color(theme.muted_foreground).child("⌘⇧A"))
-            .on_click(cx.listener(|this, _, window, cx| this.annotate(&Annotate, window, cx)));
-        let pos = point(at.left(), at.bottom() + px(4.));
-        Some(deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(button)).with_priority(1))
+            .on_click(cx.listener(|this, _, window, cx| this.annotate(&Annotate, window, cx)))
+            // Pressing it must not clear the diff's text selection it acts on.
+            .keep_text_selection("note-from-selection-keep");
+        deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(button)).with_priority(1)
     }
 
     /// From the review panel: go to a note's line, and open the notes there if it is still open.
-    fn show_note(&mut self, path: PathBuf, start: u32, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// In the version-control view, or for a file outside the index, its diff tab when one
+    /// is open.
+    fn show_note(&mut self, path: PathBuf, start: u32, old: bool, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         let key = path.to_string_lossy().to_string();
-        let Some(&file) = self.tree_files.get(&SharedString::from(key.clone())) else {
-            self.flash(format!("{key} staat niet (meer) in de index"), cx);
+        let file = self.tree_files.get(&SharedString::from(key.clone())).copied().map(FileRef::workspace);
+        if (self.version_control || file.is_none() || old) && self.show_note_in_diff(&path, start, old, window, cx) {
+            return;
+        }
+        let Some(file) = file else {
+            self.flash(tf!("{key} is not in the index (anymore)", key = key), cx);
             return;
         };
+        self.version_control = false;
         self.jump(Loc { file, line: start, col: 0 }, window, cx);
         if open {
             self.open_notes(file, Span::lines(start, start), window, cx);
@@ -319,8 +356,7 @@ impl KitApp {
         let p = self.note_popover.as_ref()?;
         let tab = self.active_tab().filter(|t| t.file == p.file)?;
         let line = tab.editor.read(cx).row_bounds(p.span.end as usize)?;
-        let index = self.index.as_ref()?;
-        let name = index.files[p.file as usize].path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name = self.file_path(p.file)?.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let theme = cx.theme();
         let (muted, warning) = (theme.muted_foreground, theme.warning);
         let seq = p.seq;
@@ -344,9 +380,9 @@ impl KitApp {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().flex_1().text_xs().text_color(muted).child("⌘↵ bewaart, esc annuleert"))
-                        .child(Button::new("note-cancel").ghost().small().label("Annuleer").on_click(cx.listener(|this, _, window, cx| this.close_note_popover(window, cx))))
-                        .child(Button::new("note-save").primary().small().label("Bewaar").on_click(cx.listener(|this, _, window, cx| this.save_note(window, cx)))),
+                        .child(div().flex_1().text_xs().text_color(muted).child(t("⌘↵ saves, esc cancels")))
+                        .child(Button::new("note-cancel").ghost().small().label(t("Cancel")).on_click(cx.listener(|this, _, window, cx| this.close_note_popover(window, cx))))
+                        .child(Button::new("note-save").primary().small().label(t("Save")).on_click(cx.listener(|this, _, window, cx| this.save_note(window, cx)))),
                 );
         } else {
             let notes = self.notes_on(p.file, p.span.start);
@@ -367,7 +403,7 @@ impl KitApp {
                                         .ghost()
                                         .xsmall()
                                         .icon(Icon::new(Lucide::Pencil))
-                                        .tooltip("Bewerk")
+                                        .tooltip(t("Edit"))
                                         .on_click(cx.listener(move |this, _, window, cx| this.edit_note(Some(id), window, cx))),
                                 )
                                 .child(
@@ -375,7 +411,7 @@ impl KitApp {
                                         .ghost()
                                         .xsmall()
                                         .icon(Icon::new(Lucide::Trash))
-                                        .tooltip("Verwijder")
+                                        .tooltip(t("Delete"))
                                         .on_click(cx.listener(move |this, _, _, cx| this.delete_note(id, cx))),
                                 ),
                         )
@@ -389,7 +425,7 @@ impl KitApp {
                             .ghost()
                             .small()
                             .icon(Icon::new(Lucide::MessageSquarePlus))
-                            .label("Nog een opmerking")
+                            .label(t("Another comment"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let (Some(p), Some(span)) = (this.note_popover.as_mut(), first) {
                                     p.span = span;
@@ -410,17 +446,16 @@ impl KitApp {
         Some(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card)).with_priority(1))
     }
 
-    pub(super) fn toggle_review(&mut self, _: &ToggleReview, _: &mut Window, cx: &mut Context<Self>) {
-        self.review_panel.open = !self.review_panel.open;
-        if self.review_panel.open {
-            self.results_open = false;
+    /// Back in the window with the panel open: threads may have started or settled meanwhile.
+    pub(super) fn on_window_active(&mut self, cx: &mut Context<Self>) {
+        if self.bottom.showing(super::bottom::BottomTab::Review) {
+            self.refresh_threads(THREADS_FRESH, cx);
         }
-        cx.notify();
     }
 
     /// Esc closes the thread picker before the panel.
     pub(super) fn close_review_picker(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.review_panel.picker.take().is_some();
+        let open = std::mem::take(&mut self.review_panel.picker_open);
         if open {
             cx.notify();
         }
@@ -432,11 +467,11 @@ impl KitApp {
         let md = crate::review::markdown(&self.project.root, &notes);
         let n = notes.len();
         cx.write_to_clipboard(ClipboardItem::new_string(md));
-        self.flash(format!("{} gekopieerd als Markdown", notes_label(n)), cx);
+        self.flash(tf!("{notes} copied as Markdown", notes = notes_label(n)), cx);
     }
 
     fn delete_review(&mut self, cx: &mut Context<Self>) {
-        if self.review_panel.history {
+        if self.bottom.showing(super::bottom::BottomTab::History) {
             self.review.clear_sent();
         } else {
             let ids: Vec<u64> = self.review.chosen(&self.review_panel.selected).iter().map(|n| n.id).collect();
@@ -464,20 +499,39 @@ impl KitApp {
         cx.notify();
     }
 
-    /// Fetch the open T3 threads the notes can go to.
+    /// Show the threads known so far at once, and look again unless they are only seconds old.
     fn open_agent_picker(&mut self, cx: &mut Context<Self>) {
-        let dirs = self.agent_dirs();
-        self.review_panel.picker = Some(Picker::Loading);
-        self.review_panel._task = Some(cx.spawn(async move |this, cx| {
-            let found = cx.background_spawn(async move { crate::t3::open_threads(&dirs) }).await;
+        self.review_panel.picker_open = true;
+        self.refresh_threads(Duration::from_secs(5), cx);
+        cx.notify();
+    }
+
+    /// Ask T3 for its open threads in the background, unless a list younger than `max_age`
+    /// is there or a look is under way. The old list stays up meanwhile.
+    pub(super) fn refresh_threads(&mut self, max_age: Duration, cx: &mut Context<Self>) {
+        let known = &self.review_panel.threads;
+        if known.fetching || known.fetched.is_some_and(|at| at.elapsed() < max_age) {
+            return;
+        }
+        let dirs: Vec<PathBuf> = self.agent_dirs().into_iter().filter(|d| !known.outside.contains(d)).collect();
+        self.review_panel.threads.fetching = true;
+        self.review_panel.threads._task = Some(cx.spawn(async move |this, cx| {
+            let scan = cx.background_spawn(async move { crate::t3::scan(&dirs) }).await;
             _ = this.update(cx, |this, cx| {
-                if this.review_panel.picker.is_some() {
-                    this.review_panel.picker = Some(match found {
-                        Ok(threads) => Picker::Ready(threads),
-                        Err(e) => Picker::Failed(e),
-                    });
-                    cx.notify();
+                let known = &mut this.review_panel.threads;
+                known.fetching = false;
+                known.fetched = Some(Instant::now());
+                known.outside.extend(scan.outside);
+                match scan.error {
+                    // A failed look keeps the threads from the last one that worked.
+                    Some(e) if known.list.is_some() => eprintln!("Refreshing T3 threads failed: {e}"),
+                    Some(e) => known.error = Some(e),
+                    None => {
+                        known.list = Some(scan.threads);
+                        known.error = None;
+                    }
                 }
+                cx.notify();
             });
         }));
         cx.notify();
@@ -503,7 +557,7 @@ impl KitApp {
     /// Send the chosen notes to `thread` as one message; once T3 has them they move to the
     /// history.
     fn send_review(&mut self, thread: crate::t3::Thread, cx: &mut Context<Self>) {
-        self.review_panel.picker = None;
+        self.review_panel.picker_open = false;
         let notes = self.review.chosen(&self.review_panel.selected);
         if self.review_panel.sending || notes.is_empty() {
             cx.notify();
@@ -512,15 +566,15 @@ impl KitApp {
         let ids: Vec<u64> = notes.iter().map(|n| n.id).collect();
         let md = crate::review::markdown(&self.project.root, &notes);
         self.review_panel.sending = true;
-        self.flash(format!("{} naar ‘{}’ sturen…", notes_label(ids.len()), thread.title), cx);
-        self.review_panel._task = Some(cx.spawn(async move |this, cx| {
+        self.flash(tf!("Sending {notes} to ‘{thread}’…", notes = notes_label(ids.len()), thread = thread.title), cx);
+        self.review_panel._send = Some(cx.spawn(async move |this, cx| {
             let id = thread.id.clone();
             let sent = cx.background_spawn(async move { crate::t3::send(&id, &md) }).await;
             _ = this.update(cx, |this, cx| {
                 this.review_panel.sending = false;
                 match sent {
                     Ok(()) => {
-                        let label = format!("{} naar ‘{}’ gestuurd", notes_label(ids.len()), thread.title);
+                        let label = tf!("Sent {notes} to ‘{thread}’", notes = notes_label(ids.len()), thread = thread.title);
                         let to = crate::review::Recipient { id: thread.id, title: thread.title, link: thread.link };
                         this.review.mark_sent(&ids, to, crate::review::unix_now());
                         this.review_panel.selected.retain(|id| !ids.contains(id));
@@ -528,7 +582,7 @@ impl KitApp {
                         this.drop_stale_note_popover();
                         this.flash(label, cx);
                     }
-                    Err(e) => this.flash(format!("versturen mislukt: {e}"), cx),
+                    Err(e) => this.flash(tf!("sending failed: {e}", e = e), cx),
                 }
                 cx.notify();
             });
@@ -536,51 +590,34 @@ impl KitApp {
         cx.notify();
     }
 
-    /// The review panel: the open notes to tick and send, or the history of what was sent.
-    pub(super) fn render_review(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// The Review tab, the open notes to tick and send, or with `history` the History tab,
+    /// what was sent.
+    pub(super) fn review_parts(&self, history: bool, cx: &mut Context<Self>) -> super::bottom::TabParts {
         let panel = &self.review_panel;
-        if !panel.open {
-            return None;
-        }
         let notes = self.review.chosen(&BTreeSet::new());
         let ticked = notes.iter().filter(|n| panel.selected.contains(&n.id)).count();
-        let count = match (panel.history, ticked) {
+        let count = match (history, ticked) {
             (true, _) => match self.review.sent().len() {
                 0 => String::new(),
-                1 => "1 keer verstuurd".to_string(),
-                n => format!("{n} keer verstuurd"),
+                1 => t("Sent once").to_string(),
+                n => tf!("Sent {n} times", n = n),
             },
             (false, 0) if notes.is_empty() => String::new(),
             (false, 0) => notes_label(notes.len()),
-            (false, t) => format!("{t} van {} geselecteerd", notes.len()),
+            (false, t) => tf!("{t} of {total} selected", t = t, total = notes.len()),
         };
-        let list = if panel.history { self.render_review_history(cx) } else { self.render_review_notes(&notes, cx) };
-        let scope = if ticked > 0 { "selectie" } else { "alles" };
-        let nothing = if panel.history { self.review.sent().is_empty() } else { notes.is_empty() };
-        let picker = (!panel.history).then(|| self.render_agent_picker(nothing, scope, cx));
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-
-        let mut actions = h_flex().gap_1().child(
-            Button::new("review-history")
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(Lucide::RotateCcwClock))
-                .selected(panel.history)
-                .tooltip(if panel.history { "Terug naar de opmerkingen" } else { "Verstuurde opmerkingen" })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.review_panel.history = !this.review_panel.history;
-                    this.review_panel.picker = None;
-                    cx.notify();
-                })),
-        );
-        if !panel.history {
+        let list = if history { self.render_review_history(cx) } else { self.render_review_notes(&notes, cx) };
+        let scope = if ticked > 0 { t("selection") } else { t("all") };
+        let nothing = if history { self.review.sent().is_empty() } else { notes.is_empty() };
+        let picker = (!history).then(|| self.render_agent_picker(nothing, scope, cx));
+        let mut actions = h_flex().gap_1();
+        if !history {
             actions = actions.child(
                 Button::new("review-copy")
                     .ghost()
                     .xsmall()
                     .icon(IconName::Copy)
-                    .tooltip(format!("Kopieer {scope} als Markdown"))
+                    .tooltip(tf!("Copy {scope} as Markdown", scope = scope))
                     .disabled(nothing)
                     .on_click(cx.listener(|this, _, _, cx| this.copy_review(cx))),
             );
@@ -590,44 +627,12 @@ impl KitApp {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(Lucide::Trash))
-                .tooltip(if panel.history { "Wis de geschiedenis".to_string() } else { format!("Wis {scope}") })
+                .tooltip(if history { t("Clear the history").to_string() } else { tf!("Clear {scope}", scope = scope) })
                 .disabled(nothing)
                 .on_click(cx.listener(|this, _, _, cx| this.delete_review(cx))),
         );
         actions = actions.children(picker);
-        actions = actions.child(
-            Button::new("review-close")
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(Lucide::X))
-                .tooltip_with_action("Sluit", &ClosePanel, None)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.review_panel.open = false;
-                    this.review_panel.picker = None;
-                    cx.notify();
-                })),
-        );
-
-        Some(
-            v_flex()
-                .h(px(280.))
-                .flex_none()
-                .border_t_1()
-                .border_color(theme.border)
-                .bg(theme.sidebar)
-                .child(
-                    h_flex()
-                        .pl_3()
-                        .pr_2()
-                        .py_1()
-                        .gap_3()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(if panel.history { "Verstuurd" } else { "Review" }))
-                        .child(div().text_xs().text_color(muted).child(count))
-                        .child(div().flex_1())
-                        .child(actions),
-                )
-                .child(list),
-        )
+        super::bottom::TabParts { info: Some(count.into_any_element()), actions: Some(actions.into_any_element()), body: list.into_any_element() }
     }
 
     /// The robot button and the T3 threads it offers.
@@ -636,18 +641,20 @@ impl KitApp {
             .ghost()
             .xsmall()
             .icon(Icon::new(Lucide::Bot))
-            .tooltip(format!("Stuur {scope} naar een agent in T3"))
+            .tooltip(tf!("Send {scope} to an agent in T3", scope = scope))
             .disabled(nothing || self.review_panel.sending);
         if nothing || self.review_panel.sending {
             return button.into_any_element();
         }
         let this = cx.entity().downgrade();
-        let picker = self.review_panel.picker.clone();
+        let known = &self.review_panel.threads;
+        let (threads, error, fetching) = (known.list.clone(), known.error.clone(), known.fetching);
+        let picker_open = self.review_panel.picker_open;
         let n = self.review.chosen(&self.review_panel.selected).len();
         Popover::new("review-send-picker")
             .anchor(Anchor::BottomRight)
             .offset(px(4.))
-            .open(picker.is_some())
+            .open(picker_open)
             .on_open_change({
                 let this = this.clone();
                 move |open, _, cx| {
@@ -676,23 +683,33 @@ impl KitApp {
                     .bg(theme.popover)
                     .text_color(theme.popover_foreground)
                     .shadow_lg()
-                    .child(div().px_2().py_1().text_xs().text_color(muted).child(format!("Stuur {} naar…", notes_label(n))));
+                    .child(
+                        h_flex()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(div().flex_1().child(tf!("Send {notes} to…", notes = notes_label(n))))
+                            .when(fetching && threads.is_some(), |d| d.child(t("updating…"))),
+                    );
                 let now = crate::review::unix_now();
                 let hover = theme.list_hover;
-                match picker {
-                    None | Some(Picker::Loading) => card = card.child(div().px_2().py_1().text_sm().text_color(muted).child("Threads ophalen…")),
-                    Some(Picker::Failed(e)) => card = card.child(div().px_2().py_1().text_sm().whitespace_normal().child(e)),
-                    Some(Picker::Ready(threads)) if threads.is_empty() => {
-                        card = card.child(div().px_2().py_1().text_sm().text_color(muted).child("Geen open threads in T3 voor je projecten."))
+                match (threads, error) {
+                    (None, Some(e)) => card = card.child(div().px_2().py_1().text_sm().whitespace_normal().child(e)),
+                    (None, None) => card = card.child(div().px_2().py_1().text_sm().text_color(muted).child(t("Fetching threads…"))),
+                    (Some(threads), _) if threads.is_empty() => {
+                        card = card.child(div().px_2().py_1().text_sm().text_color(muted).child(t("No open threads in T3 for your projects.")))
                     }
-                    Some(Picker::Ready(threads)) => {
-                        for (ix, t) in threads.into_iter().enumerate() {
+                    (Some(threads), _) => {
+                        for t in threads {
                             let running = t.status == "running";
                             let meta = format!("{} · {}", t.project, crate::review::ago(t.updated, now));
                             let this = this.clone();
                             card = card.child(
                                 h_flex()
-                                    .id(("review-thread", ix))
+                                    // Keyed by thread: a refresh that reorders the list mid-click
+                                    // cannot turn the click into one on another thread.
+                                    .id(ElementId::Name(format!("review-thread-{}", t.id).into()))
                                     .gap_2()
                                     .px_2()
                                     .py_1()
@@ -720,11 +737,11 @@ impl KitApp {
         let muted = theme.muted_foreground;
         let mut list = v_flex().id("review-list").flex_1().overflow_y_scroll().px_1().pb_1();
         if notes.is_empty() {
-            list = list.child(div().px_2().py_1().text_sm().text_color(muted).child("Nog geen opmerkingen. Selecteer code en klik op Opmerking, of druk ⌘⇧A."));
+            list = list.items_center().justify_center().child(empty_state(t("No comments yet. Select code and click Comment, or press ⌘⇧A."), muted));
         }
         let this = cx.entity().downgrade();
         for (ix, n) in notes.iter().enumerate() {
-            let (id, path, start) = (n.id, n.path.clone(), n.span.start);
+            let (id, path, start, old) = (n.id, n.path.clone(), n.span.start, n.old);
             let summary = n.body.lines().next().unwrap_or_default().to_string();
             let this = this.clone();
             list = list.child(
@@ -737,7 +754,7 @@ impl KitApp {
                     .rounded(theme.radius)
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.list_hover))
-                    .on_click(cx.listener(move |this, _, window, cx| this.show_note(path.clone(), start, true, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_note(path.clone(), start, old, true, window, cx)))
                     .child(
                         // Ticking a note must not also jump to it.
                         div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
@@ -747,14 +764,14 @@ impl KitApp {
                         ),
                     )
                     .child(div().flex_1().min_w_0().truncate().text_sm().child(summary))
-                    .child(div().flex_none().max_w(px(520.)).truncate().text_xs().text_color(muted).child(palette::short_path(&n.location())))
+                    .child(div().flex_none().max_w(px(520.)).truncate().text_xs().text_color(muted).child(palette::short_path(&n.label())))
                     .child(
                         div().invisible().group_hover("review-note", |s| s.visible()).child(
                             Button::new(("review-delete", ix))
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(Lucide::Trash))
-                                .tooltip("Verwijder")
+                                .tooltip(t("Delete"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.review_panel.selected.remove(&id);
@@ -772,7 +789,7 @@ impl KitApp {
         let muted = theme.muted_foreground;
         let mut list = v_flex().id("review-history-list").flex_1().overflow_y_scroll().px_1().pb_1();
         if self.review.sent().is_empty() {
-            list = list.child(div().px_2().py_1().text_sm().text_color(muted).child("Nog niets verstuurd."));
+            list = list.items_center().justify_center().child(empty_state(t("Nothing sent yet."), muted));
         }
         let now = crate::review::unix_now();
         let mut row = 0usize;
@@ -796,7 +813,7 @@ impl KitApp {
                     .child(div().flex_none().text_xs().text_color(muted).child(format!("{} · {}", notes_label(batch.notes.len()), crate::review::ago(batch.at, now)))),
             );
             for n in &batch.notes {
-                let (path, start) = (n.path.clone(), n.span.start);
+                let (path, start, old) = (n.path.clone(), n.span.start, n.old);
                 list = list.child(
                     h_flex()
                         .id(("review-sent-note", row))
@@ -808,9 +825,9 @@ impl KitApp {
                         .cursor_pointer()
                         .text_color(muted)
                         .hover(|s| s.bg(theme.list_hover))
-                        .on_click(cx.listener(move |this, _, window, cx| this.show_note(path.clone(), start, false, window, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.show_note(path.clone(), start, old, false, window, cx)))
                         .child(div().flex_1().min_w_0().truncate().text_sm().child(n.body.lines().next().unwrap_or_default().to_string()))
-                        .child(div().flex_none().max_w(px(520.)).truncate().text_xs().child(palette::short_path(&n.location()))),
+                        .child(div().flex_none().max_w(px(520.)).truncate().text_xs().child(palette::short_path(&n.label()))),
                 );
                 row += 1;
             }
@@ -819,26 +836,38 @@ impl KitApp {
     }
 }
 
+/// The text of an empty list, in the middle of it.
+fn empty_state(text: &'static str, color: Hsla) -> Div {
+    div().px_4().text_sm().text_center().text_color(color).child(text)
+}
+
 fn notes_label(n: usize) -> String {
-    if n == 1 { "1 opmerking".to_string() } else { format!("{n} opmerkingen") }
+    if n == 1 { t("1 comment").to_string() } else { tf!("{n} comments", n = n) }
 }
 
 /// Esc, copy, delete and send work on the ticked notes, or on all of them.
 #[derive(Default)]
 pub(super) struct ReviewPanel {
-    pub(super) open: bool,
     selected: BTreeSet<u64>,
-    /// Showing what was sent instead of the open notes.
-    history: bool,
-    picker: Option<Picker>,
+    pub(super) picker_open: bool,
+    threads: KnownThreads,
     /// One send at a time.
     sending: bool,
-    _task: Option<Task<()>>,
+    _send: Option<Task<()>>,
 }
 
-#[derive(Clone)]
-enum Picker {
-    Loading,
-    Ready(Vec<crate::t3::Thread>),
-    Failed(String),
+/// A list of threads older than this is looked up again when the panel opens.
+pub(super) const THREADS_FRESH: Duration = Duration::from_secs(30);
+
+/// The T3 threads from the last look, kept so the picker shows them at once.
+#[derive(Default)]
+struct KnownThreads {
+    list: Option<Vec<crate::t3::Thread>>,
+    /// Why the first look failed; a later failure keeps the old list instead.
+    error: Option<String>,
+    fetched: Option<Instant>,
+    fetching: bool,
+    /// Folders that are no T3 project: not asked again this session.
+    outside: HashSet<PathBuf>,
+    _task: Option<Task<()>>,
 }

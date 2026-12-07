@@ -1,7 +1,10 @@
 //! Kit: fast native code browser. `kit [path]` opens a folder (default: current dir).
 
+#[macro_use]
+mod i18n;
 mod app;
 mod backdrop;
+mod change_groups;
 mod definitions;
 mod icons;
 mod git;
@@ -16,10 +19,12 @@ mod themes;
 mod tree;
 mod workspace_order;
 
+pub(crate) use i18n::{n, t};
+
 use gpui_kit::*;
 
 // Lucide icons beyond GPUI Kit's default 101, embedded on top of its `Assets`.
-gpui_kit::assets::icon_assets!(ExtraIcons, [SlidersHorizontal, GripVertical, Code, GitPullRequest, GitCommitHorizontal, SunMoon, Keyboard, Settings, FolderGit2, FolderPlus, Folder, Minus, Plus, Search, ArrowLeft, X, MessageSquareText, MessageSquarePlus, Pencil, Trash, GitBranch, RefreshCw, Columns2, Rows2, ChevronsUpDown, Bot, RotateCcwClock]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [SlidersHorizontal, GripVertical, Code, GitPullRequest, GitCommitHorizontal, SunMoon, Keyboard, Settings, FolderGit2, FolderPlus, Folder, Minus, Plus, Search, ArrowLeft, X, MessageSquareText, MessageSquarePlus, Pencil, Trash, GitBranch, GitCompare, RefreshCw, Columns2, Rows2, ChevronsUpDown, Bot, RotateCcwClock, FlaskConical, Eye, EyeOff, ArrowUp, ArrowDown]);
 
 struct AppAssets;
 

@@ -75,7 +75,7 @@ impl KitApp {
                 let header = drag.source(header);
                 drag.target(header, false).into_any_element()
             } else {
-                let label = if self.sections.len() == 1 { "Repositories" } else { "Zonder groep" };
+                let label = if self.sections.len() == 1 { "Repositories" } else { t("Ungrouped") };
                 h_flex().flex_1().h_full().items_center().pl_3().text_sm()
                     .text_color(cx.theme().muted_foreground).child(label).into_any_element()
             };
@@ -96,13 +96,13 @@ impl KitApp {
         let name = section.name.clone();
         let current = section.sort;
         Button::new(("section-options", i)).ghost().small().icon(Icon::new(Lucide::SlidersHorizontal))
-            .tooltip("Sectieopties").accessibility_label("Sectieopties").opacity(0.)
+            .tooltip(t("Section options")).accessibility_label(t("Section options")).opacity(0.)
             .group_hover(hover, |s| s.opacity(1.)).focus_visible(|s| s.opacity(1.))
             .dropdown_menu(move |menu, window, cx| {
                 let edit_owner = owner.clone();
                 let sort_owner = owner.clone();
                 let section = name.clone();
-                menu.item(PopupMenuItem::new("Zijbalk organiseren…").on_click(move |_, window, cx| {
+                menu.item(PopupMenuItem::new(t("Organize sidebar…")).on_click(move |_, window, cx| {
                     _ = edit_owner.update(cx, |this, cx| {
                         this.open_settings(&OpenSettings, window, cx);
                         this.settings_page = SettingsPage::Projects;
@@ -110,11 +110,11 @@ impl KitApp {
                             this.edit_workspace(Some(i), window, cx);
                         }
                     });
-                })).submenu("Sorteer repositories op", window, cx, move |mut menu, _, _| {
+                })).submenu(t("Sort repositories by"), window, cx, move |mut menu, _, _| {
                     for (mode, label) in [
-                        (RepoSort::Manual, "Handmatige volgorde"),
-                        (RepoSort::Alphabetical, "Alfabetisch"),
-                        (RepoSort::LastUpdated, "Laatst bijgewerkt"),
+                        (RepoSort::Manual, t("Manual order")),
+                        (RepoSort::Alphabetical, t("Alphabetical")),
+                        (RepoSort::LastUpdated, t("Last updated")),
                     ] {
                         let owner = sort_owner.clone();
                         let name = section.clone();

@@ -89,12 +89,21 @@ pub struct Annotation {
     /// again after the file changed.
     pub snippet: String,
     pub body: String,
+    /// The lines are those of the file before the change (`HEAD`): a note on deleted or
+    /// replaced lines in a diff.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub old: bool,
 }
 
 impl Annotation {
     /// `path:12`, `path:12-14` or with columns `path:12:5-9`.
     pub fn location(&self) -> String {
         format!("{}:{}", self.path.display(), self.span.label())
+    }
+
+    /// The location as the review panel shows it.
+    pub fn label(&self) -> String {
+        if self.old { tf!("{location} (old)", location = self.location()) } else { self.location() }
     }
 
     /// The selected characters of a note on part of its lines.
@@ -156,7 +165,7 @@ impl Review {
     fn open(store: PathBuf) -> Self {
         let mut review = match fs::read(&store) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                eprintln!("Kon review {} niet lezen: {e}", store.display());
+                eprintln!("Could not read review {}: {e}", store.display());
                 Self::default()
             }),
             Err(_) => Self::default(),
@@ -167,10 +176,6 @@ impl Review {
 
     pub fn notes(&self) -> &[Annotation] {
         &self.notes
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.notes.is_empty()
     }
 
     pub fn sent(&self) -> &[Sent] {
@@ -186,7 +191,8 @@ impl Review {
         notes
     }
 
-    pub fn in_file<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a Annotation> + 'a {
+    pub fn in_file<'a>(&'a self, path: &Path) -> impl Iterator<Item = &'a Annotation> + use<'a> {
+        let path = path.to_path_buf();
         self.notes.iter().filter(move |n| n.path == path)
     }
 
@@ -196,10 +202,16 @@ impl Review {
 
     /// Add a note on `span` of `source`, the file's text.
     pub fn add(&mut self, path: &Path, span: Span, source: &str, body: &str) -> u64 {
+        let snippet = source.lines().skip(span.start as usize).take((span.end - span.start) as usize + 1).collect::<Vec<_>>().join("\n");
+        self.add_snippet(path, span, snippet, false, body)
+    }
+
+    /// Add a note on `span` whose lines read `snippet`; `old` for lines of the file before
+    /// the change.
+    pub fn add_snippet(&mut self, path: &Path, span: Span, snippet: String, old: bool, body: &str) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let snippet = source.lines().skip(span.start as usize).take((span.end - span.start) as usize + 1).collect::<Vec<_>>().join("\n");
-        self.notes.push(Annotation { id, path: path.to_owned(), span, snippet, body: body.trim().to_string() });
+        self.notes.push(Annotation { id, path: path.to_owned(), span, snippet, body: body.trim().to_string(), old });
         self.save();
         id
     }
@@ -235,7 +247,7 @@ impl Review {
     fn save(&self) {
         let Some(store) = &self.store else { return };
         if let Err(e) = self.write(store) {
-            eprintln!("Kon review niet bewaren in {}: {e}", store.display());
+            eprintln!("Could not save review in {}: {e}", store.display());
         }
     }
 
@@ -258,20 +270,21 @@ impl Review {
 /// Notes as one prompt for an agent, in the given order.
 pub fn markdown(root: &Path, notes: &[&Annotation]) -> String {
     let count = match notes.len() {
-        1 => "1 opmerking".to_string(),
-        n => format!("{n} opmerkingen"),
+        1 => crate::t("1 comment").to_string(),
+        n => tf!("{n} comments", n = n),
     };
-    let mut out = format!("Code review vanuit Kit, {count}. Paden zijn relatief aan `{}`.\n", root.display());
+    let mut out = tf!("Code review from Kit, {count}. Paths are relative to `{root}`.", count = count, root = root.display()) + "\n";
     for (i, n) in notes.iter().enumerate() {
         let lang = n.path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-        out.push_str(&format!("\n{}. `{}`\n", i + 1, n.location()));
+        let before = if n.old { crate::t(" (lines from before the change, as in `HEAD`)") } else { "" };
+        out.push_str(&format!("\n{}. `{}`{before}\n", i + 1, n.location()));
         out.push_str(&format!("   ```{lang}\n"));
         for line in dedent(&n.snippet, SNIPPET_LINES) {
             out.push_str(&format!("   {line}\n").replace("   \n", "\n"));
         }
         out.push_str("   ```\n");
         if let Some(sel) = n.selection().filter(|s| !s.contains('\n') && !s.contains('`') && s.chars().count() <= 120) {
-            out.push_str(&format!("   Selectie: `{sel}`\n"));
+            out.push_str(&format!("   {}: `{sel}`\n", crate::t("Selection")));
         }
         for line in n.body.lines() {
             out.push_str(&format!("   {line}\n").replace("   \n", "\n"));
@@ -284,13 +297,13 @@ pub fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// How long ago `then` (unix seconds) was, short: `net`, `12 min`, `3 u`, `5 d`.
+/// How long ago `then` (unix seconds) was, short: `just now`, `12 min`, `3 h`, `5 d`.
 pub fn ago(then: u64, now: u64) -> String {
     let s = now.saturating_sub(then);
     match s {
-        0..60 => "net".to_string(),
+        0..60 => crate::t("just now").to_string(),
         60..3_600 => format!("{} min", s / 60),
-        3_600..86_400 => format!("{} u", s / 3_600),
+        3_600..86_400 => tf!("{n} h", n = s / 3_600),
         _ => format!("{} d", s / 86_400),
     }
 }
@@ -358,10 +371,24 @@ mod tests {
         let md = markdown(Path::new("/p/kit"), &r.chosen(&BTreeSet::new()));
         assert_eq!(
             md,
-            "Code review vanuit Kit, 2 opmerkingen. Paden zijn relatief aan `/p/kit`.\n\
+            "Code review from Kit, 2 comments. Paths are relative to `/p/kit`.\n\
              \n1. `src/Main.kt:2`\n   ```kt\n   val a = 1\n   ```\n   hernoem `a`\n\
              \n2. `src/Main.kt:3-5`\n   ```kt\n   if (a > 0) {\n       println(a)\n   }\n   ```\n   te diep genest\n\n   maak er een guard van\n"
         );
+    }
+
+    #[test]
+    fn a_note_on_old_lines_says_so_and_keeps_its_flag() {
+        let dir = std::env::temp_dir().join(format!("kit-review-old-{}", std::process::id()));
+        let store = dir.join("reviews/p.json");
+        let mut r = Review::open(store.clone());
+        r.add_snippet(Path::new("/w/A.kt"), lines(2, 2), "    val y = 2".into(), true, "waarom weg?");
+        let r = Review::open(store);
+        let n = &r.notes()[0];
+        assert_eq!((n.old, n.label().as_str()), (true, "/w/A.kt:3 (old)"));
+        let md = markdown(Path::new("/p"), &r.chosen(&BTreeSet::new()));
+        assert!(md.contains("\n1. `/w/A.kt:3` (lines from before the change, as in `HEAD`)\n   ```kt\n   val y = 2\n   ```\n   waarom weg?\n"), "{md}");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -385,8 +412,8 @@ mod tests {
         assert_eq!(notes[1].location(), "src/Main.kt:2:9-3:14");
         assert_eq!(notes[1].selection().as_deref(), Some("a = 1\n    if (a > 0)"));
         let md = markdown(Path::new("/p"), &r.chosen(&BTreeSet::new()));
-        assert!(md.contains("`src/Main.kt:4:9-18`\n   ```kt\n   println(a)\n   ```\n   Selectie: `println(a)`\n   log niet\n"), "{md}");
-        assert!(!md.contains("Selectie: `a = 1"), "multi-line selections are not quoted inline");
+        assert!(md.contains("`src/Main.kt:4:9-18`\n   ```kt\n   println(a)\n   ```\n   Selection: `println(a)`\n   log niet\n"), "{md}");
+        assert!(!md.contains("Selection: `a = 1"), "multi-line selections are not quoted inline");
     }
 
     #[test]
@@ -441,7 +468,7 @@ mod tests {
         assert_eq!((r.sent()[0].at, &r.sent()[0].to, r.sent()[0].notes[0].body.as_str()), (100, &to, "b"));
         let mut r = r;
         r.mark_sent(&[a], to, 200);
-        assert!(r.is_empty());
+        assert!(r.notes().is_empty());
         assert_eq!(r.sent().iter().map(|s| s.at).collect::<Vec<_>>(), [200, 100], "newest first");
         assert!(store.exists(), "history alone keeps the file");
         r.clear_sent();
@@ -451,7 +478,7 @@ mod tests {
 
     #[test]
     fn ago_is_short() {
-        assert_eq!([ago(100, 130), ago(0, 600), ago(0, 7_200), ago(0, 3 * 86_400), ago(500, 100)], ["net", "10 min", "2 u", "3 d", "net"]);
+        assert_eq!([ago(100, 130), ago(0, 600), ago(0, 7_200), ago(0, 3 * 86_400), ago(500, 100)], ["just now", "10 min", "2 h", "3 d", "just now"]);
     }
 
     #[test]

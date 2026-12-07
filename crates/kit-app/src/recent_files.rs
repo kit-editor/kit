@@ -25,7 +25,7 @@ pub fn remember(file: &Path) {
     if let Some(store) = path()
         && let Err(e) = record(&store, file)
     {
-        eprintln!("Kon recent bestand niet bewaren in {}: {e}", store.display());
+        eprintln!("Could not save recent files in {}: {e}", store.display());
     }
 }
 

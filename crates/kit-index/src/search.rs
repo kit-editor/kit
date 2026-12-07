@@ -45,6 +45,7 @@ pub fn fuzzy_files(index: &Index, query: &str, limit: usize) -> Vec<(u32, u32)> 
         .files
         .iter()
         .enumerate()
+        .filter(|(_, f)| !f.gone)
         .filter_map(|(i, f)| {
             let p = f.path.to_string_lossy();
             Some((i as u32, pattern.score(Utf32Str::new(&p, &mut buf), &mut matcher)?))
