@@ -225,8 +225,9 @@ pub fn changes(wt: &Worktree, against: Against) -> Result<Changes, String> {
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    // As `git status` does: an untracked folder is one entry (`dir/`), not its files
-    // (a checkout can hold 100k untracked dumps).
+    // As `git status` does: an untracked folder is one entry (`dir/`), not its files (a
+    // checkout can hold 100k untracked dumps), and a folder holding only ignored files
+    // (`build/` under `*/build/*`) is no entry at all.
     let untracked = run(dir, &["ls-files", "--others", "--exclude-standard", "--directory", "--no-empty-directory", "-z"])?;
     let mut unversioned: Vec<Change> = untracked
         .split('\0')
@@ -560,7 +561,12 @@ mod tests {
         std::fs::create_dir_all(wt_path.join("build/a")).unwrap();
         std::fs::write(wt_path.join("build/a/1.txt"), "x").unwrap();
         std::fs::create_dir_all(wt_path.join("src/main/generated")).unwrap();
+        // Ignored contents, as `*/build/*` does in marcando-api: not listed at all.
+        std::fs::write(wt_path.join(".git-info-exclude-check"), "").unwrap();
+        std::fs::create_dir_all(wt_path.join("module/out/classes")).unwrap();
+        std::fs::write(wt_path.join("module/out/classes/A.class"), "x").unwrap();
 
+        std::fs::write(repo.join(".git/info/exclude"), "*/out/*\n.git-info-exclude-check\n").unwrap();
         let wts = worktrees(&repo).unwrap();
         assert_eq!(wts.iter().map(|w| w.label()).collect::<Vec<_>>(), ["main", "feature"]);
         let c = changes(&wts[1], resolve(&wts[1].path, &Base::Head).unwrap()).unwrap();
