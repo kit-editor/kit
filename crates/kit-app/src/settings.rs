@@ -113,6 +113,9 @@ pub struct Tweaks {
     /// Deep-merged into the theme: `{"colors": {…}, "highlight": {"editor.background": …, "syntax": {…}}}`.
     pub overrides: Map<String, Value>,
     pub backdrop: Option<Backdrop>,
+    /// The picture the theme comes with was removed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_backdrop: bool,
 }
 
 /// A picture behind the window, seen through the code view and (blurred) the side panels.
@@ -177,7 +180,7 @@ impl Tweaks {
     }
 
     fn is_empty(&self) -> bool {
-        self.overrides.is_empty() && self.backdrop.is_none()
+        self.overrides.is_empty() && self.backdrop.is_none() && !self.no_backdrop
     }
 }
 
@@ -284,6 +287,15 @@ impl Settings {
         self.tweaks.get(theme)
     }
 
+    /// The picture behind `theme`: the user's, else the one it comes with unless removed.
+    pub fn backdrop(&self, theme: &str) -> Option<Backdrop> {
+        match self.tweaks(theme) {
+            Some(t) if t.backdrop.is_some() => t.backdrop.clone(),
+            Some(t) if t.no_backdrop => None,
+            _ => crate::backdrop::shipped(theme),
+        }
+    }
+
     /// Edit the tweaks of `theme`, dropping the entry once nothing is left in it.
     pub fn edit_tweaks(&mut self, theme: &str, f: impl FnOnce(&mut Tweaks)) {
         let tweaks = self.tweaks.entry(theme.to_string()).or_default();
@@ -314,7 +326,7 @@ impl Settings {
             ColorMode::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
         }
         let active = Theme::global(cx).theme_name().to_string();
-        let backdrop = self.tweaks(&active).and_then(|t| t.backdrop.clone());
+        let backdrop = self.backdrop(&active);
         // A mode change reloads the theme, so these go on afterwards.
         Theme::update(cx, |theme| theme.mono_font_size = px(self.code_font_size));
         crate::backdrop::install(backdrop, cx);
@@ -357,6 +369,30 @@ mod tests {
         });
         s.edit_tweaks("Dracula", |t| t.backdrop = None);
         assert_eq!(s.tweaks("Dracula").and_then(|t| t.color(ColorRole::Accent)), Some("#ff79c6"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_kit_themes_come_with_their_picture_until_it_is_removed_or_replaced() {
+        let mut s = Settings::default();
+        let shipped = s.backdrop("Kit Night Drive").expect("Night Drive has a picture");
+        assert!(shipped.image.ends_with("kit-night-drive-crt.png"));
+        assert!(s.backdrop("Kit Day Drive").is_some_and(|b| b.image.ends_with("kit-day-drive-crt.png")));
+        assert_eq!(s.backdrop("Dracula"), None);
+
+        s.edit_tweaks("Kit Night Drive", |t| t.no_backdrop = true);
+        assert_eq!(s.backdrop("Kit Night Drive"), None);
+        let reloaded: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(reloaded.backdrop("Kit Night Drive"), None);
+
+        let mine = Backdrop { image: "/mine.png".into(), ..Default::default() };
+        s.edit_tweaks("Kit Night Drive", |t| {
+            t.backdrop = Some(mine.clone());
+            t.no_backdrop = false;
+        });
+        assert_eq!(s.backdrop("Kit Night Drive"), Some(mine));
+        s.edit_tweaks("Kit Night Drive", |t| t.backdrop = None);
+        assert_eq!(s.backdrop("Kit Night Drive"), Some(shipped));
+        assert!(s.tweaks.is_empty());
     }
 
     #[::core::prelude::v1::test]

@@ -36,12 +36,14 @@ impl AppearanceControls {
             let (code, panels) = this.appearance.slider_values(cx);
             match e {
                 SliderEvent::Change(_) => crate::backdrop::set_visibility(code, panels, cx),
-                SliderEvent::Release(_) => this.edit_active_tweaks(window, cx, |t| {
-                    if let Some(b) = t.backdrop.as_mut() {
-                        b.code = code;
-                        b.panels = panels;
-                    }
-                }),
+                SliderEvent::Release(_) => {
+                    let current = this.settings.backdrop(&KitApp::active_theme_name(cx));
+                    this.edit_active_tweaks(window, cx, |t| {
+                        if let Some(b) = current {
+                            t.backdrop = Some(Backdrop { code, panels, ..b });
+                        }
+                    })
+                }
             }
         };
         let subscriptions = vec![
@@ -65,7 +67,7 @@ impl AppearanceControls {
             None => theme.highlight_theme.style.editor_background.unwrap_or(theme.background),
         };
         let accent = theme.primary;
-        let backdrop = settings.tweaks(theme.theme_name()).and_then(|t| t.backdrop.clone()).unwrap_or_default();
+        let backdrop = settings.backdrop(theme.theme_name()).unwrap_or_default();
         self.editor_bg.update(cx, |s, cx| s.set_value(editor, window, cx));
         self.accent.update(cx, |s, cx| s.set_value(accent, window, cx));
         self.code.update(cx, |s, cx| s.set_value(backdrop.code * 100., window, cx));
@@ -103,10 +105,13 @@ impl KitApp {
         cx.spawn_in(window, async move |this, cx| {
             let Some(src) = picked.await.ok().and_then(|r| r.ok()).flatten().and_then(|p| p.into_iter().next()) else { return };
             _ = this.update_in(cx, |this, window, cx| match keep_copy(&src) {
-                Ok(image) => this.edit_active_tweaks(window, cx, |t| {
-                    let old = t.backdrop.take().unwrap_or_default();
-                    t.backdrop = Some(Backdrop { image, ..old });
-                }),
+                Ok(image) => {
+                    let old = this.settings.backdrop(&Self::active_theme_name(cx)).unwrap_or_default();
+                    this.edit_active_tweaks(window, cx, |t| {
+                        t.backdrop = Some(Backdrop { image, ..old });
+                        t.no_backdrop = false;
+                    })
+                }
                 Err(e) => {
                     this.appearance.notice = Some((tf!("Image not loaded: {e}", e = e).into(), true));
                     cx.notify();
@@ -228,7 +233,8 @@ impl KitApp {
             .children(reset("reset-accent", ColorRole::Accent, cx))
             .child(ColorPicker::new(&self.appearance.accent).anchor(Anchor::TopRight));
 
-        let picture = tweaks.backdrop.as_ref().map(|b| b.image.file_name().unwrap_or_default().to_string_lossy().to_string());
+        let picture = self.settings.backdrop(&name).map(|b| b.image.file_name().unwrap_or_default().to_string_lossy().to_string());
+        let shipped = crate::backdrop::shipped(&name).is_some();
         let picture_control = h_flex()
             .gap_2()
             .items_center()
@@ -240,7 +246,12 @@ impl KitApp {
                         .small()
                         .icon(IconName::Close)
                         .tooltip(t("Remove image"))
-                        .on_click(cx.listener(|this, _, window, cx| this.edit_active_tweaks(window, cx, |t| t.backdrop = None))),
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.edit_active_tweaks(window, cx, |t| {
+                                t.backdrop = None;
+                                t.no_backdrop = shipped;
+                            })
+                        })),
                 )
             })
             .child(
@@ -329,8 +340,7 @@ impl KitApp {
 /// Copy the picture into Kit's own folder, so moving or deleting the original keeps it.
 fn keep_copy(src: &Path) -> Result<PathBuf, String> {
     image::image_dimensions(src).map_err(|e| e.to_string())?;
-    let home = std::env::var_os("HOME").ok_or(t("no home folder"))?;
-    let dir = PathBuf::from(home).join("Library/Application Support/Kit/backdrops");
+    let dir = crate::backdrop::dir().ok_or(t("no home folder"))?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dst = dir.join(src.file_name().ok_or(t("no file name"))?);
     if dst != src {

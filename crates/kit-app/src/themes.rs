@@ -1,5 +1,7 @@
-//! Theme catalog: the stock Kit themes, the themes bundled with the app, and the user's
-//! themes folder. A file is a GPUI Kit theme set or a Zed theme family (converted on load).
+//! Theme catalog: the stock GPUI Kit themes, the themes bundled with the app, and the
+//! user's themes folder. A file is a GPUI Kit theme set or a Zed theme family (converted
+//! on load). Kit's own themes are the defaults: Kit Day Drive (light) and Kit Night Drive
+//! (dark).
 
 use gpui_kit::component::{ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet};
 use gpui_kit::{App, Global, Hsla, Rgba, SharedString};
@@ -8,7 +10,12 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+/// What a mode shows until the user picks another theme.
+pub const DEFAULT_LIGHT: &str = "Kit Day Drive";
+pub const DEFAULT_DARK: &str = "Kit Night Drive";
+
 const BUNDLED: &[&str] = &[
+    include_str!("../themes/kit/night-drive.json"),
     include_str!("../themes/gpui/adventure.json"),
     include_str!("../themes/gpui/alduin.json"),
     include_str!("../themes/gpui/asciinema.json"),
@@ -61,8 +68,8 @@ impl Catalog {
     /// (Re)read every theme source; user themes replace bundled ones of the same name.
     pub fn reload(cx: &mut App) {
         let registry = ThemeRegistry::global(cx);
-        let defaults = [registry.default_light_theme().clone(), registry.default_dark_theme().clone()];
-        let mut themes: Vec<Rc<ThemeConfig>> = defaults.to_vec();
+        let stock = [registry.default_light_theme().clone(), registry.default_dark_theme().clone()];
+        let mut themes: Vec<Rc<ThemeConfig>> = stock.to_vec();
         let mut add = |list: Vec<ThemeConfig>| {
             for t in list {
                 themes.retain(|o| o.name != t.name);
@@ -86,6 +93,8 @@ impl Catalog {
             }
         }
         themes.sort_by(|a, b| a.mode.cmp(&b.mode).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        let default = |name: &str, stock: &Rc<ThemeConfig>| themes.iter().find(|t| t.name == name && t.mode == stock.mode).unwrap_or(stock).clone();
+        let defaults = [default(DEFAULT_LIGHT, &stock[0]), default(DEFAULT_DARK, &stock[1])];
         let previews = themes.iter().map(|t| (t.name.clone(), Preview::of(t))).collect();
         cx.set_global(Catalog { themes, defaults, previews, errors });
     }
@@ -312,9 +321,16 @@ mod tests {
     #[test]
     fn every_bundled_file_loads() {
         let names: Vec<String> = BUNDLED.iter().flat_map(|t| parse(t).unwrap()).map(|t| t.name.to_string()).collect();
-        for expected in ["Catppuccin Mocha", "Catppuccin Latte", "Dracula", "Rosé Pine", "Rosé Pine Dawn", "One Dark", "One Light", "Tokyo Night"] {
+        for expected in ["Kit Night Drive", "Kit Day Drive", "Catppuccin Mocha", "Catppuccin Latte", "Dracula", "Rosé Pine", "Rosé Pine Dawn", "One Dark", "One Light", "Tokyo Night"] {
             assert!(names.iter().any(|n| n == expected), "{expected} missing from {names:?}");
         }
+    }
+
+    #[test]
+    fn the_default_themes_are_bundled_in_their_mode() {
+        let all: Vec<ThemeConfig> = BUNDLED.iter().flat_map(|t| parse(t).unwrap()).collect();
+        let mode = |name: &str| all.iter().find(|t| t.name == name).map(|t| t.mode.is_dark());
+        assert_eq!((mode(DEFAULT_LIGHT), mode(DEFAULT_DARK)), (Some(false), Some(true)));
     }
 
     #[test]

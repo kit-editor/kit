@@ -82,6 +82,8 @@ Kit is standaard Engelstalig; onder Settings → Appearance → Language kies je
 
 Kit bewaart gebruikersgegevens in `~/Library/Application Support/Kit/`. In `settings.json` staan instellingen en workspaces, in `recent-projects.json` de recente projectmappen, in `recent-files.json` de laatste 200 bestandspaden en in `reviews/` per project de opmerkingen en wat je ervan naar T3 stuurde. ⌘E toont de recente bestanden uit de huidige projectindex.
 
+Kit start met zijn eigen thema's: Kit Night Drive in donkere modus en Kit Day Drive in lichte modus, elk met een eigen achtergrond (dezelfde weg, 's nachts en overdag). De thema's staan in `crates/kit-app/themes/kit/night-drive.json`, de afbeeldingen ernaast. Onder Instellingen → Weergave kies je een ander thema, of verwijder of vervang je de achtergrond.
+
 `KIT_DEBUG=1` logt navigatie naar stderr; `KIT_OPEN=pad:regel[,pad:regel…]` opent na het indexeren meteen die bestanden in tabs; `KIT_SETTINGS=bestand` gebruikt een ander settings-bestand; `KIT_PAGE=settings|projects|vcs|shortcuts` start op die instellingenpagina, `KIT_PAGE=git` in Versiebeheer.
 
 Iconen: JetBrains IntelliJ "New UI"-iconen (Apache-2.0), vastgepind op één intellij-community-commit via `scripts/fetch_icons.sh`.

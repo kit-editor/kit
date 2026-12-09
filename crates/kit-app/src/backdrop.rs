@@ -25,9 +25,40 @@ pub fn active(cx: &App) -> Option<&Active> {
     cx.try_global::<State>().and_then(|s| s.0.as_ref())
 }
 
+/// Pictures a theme comes with: theme, file name, contents, and how much shows behind the
+/// code and the side panels.
+const SHIPPED: &[(&str, &str, &[u8], f32, f32)] = &[
+    ("Kit Night Drive", "kit-night-drive-crt.png", include_bytes!("../themes/kit/kit-night-drive-crt.png"), 0.13, 0.18),
+    ("Kit Day Drive", "kit-day-drive-crt.png", include_bytes!("../themes/kit/kit-day-drive-crt.png"), 0.2, 0.3),
+];
+
+/// Where Kit keeps background pictures: copies of the user's and the ones it ships.
+pub fn dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Kit/backdrops"))
+}
+
+/// The picture `theme` comes with, if any.
+pub fn shipped(theme: &str) -> Option<Backdrop> {
+    let (_, file, _, code, panels) = SHIPPED.iter().find(|s| s.0 == theme)?;
+    Some(Backdrop { image: dir()?.join(file), code: *code, panels: *panels })
+}
+
+/// Write a shipped picture to disk when `image` is one and it is missing or stale.
+fn unpack(image: &Path) {
+    let Some(dir) = dir() else { return };
+    let Some((_, _, bytes, _, _)) = SHIPPED.iter().find(|s| dir.join(s.1) == image) else { return };
+    if std::fs::metadata(image).is_ok_and(|m| m.len() == bytes.len() as u64) {
+        return;
+    }
+    _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(image, bytes));
+}
+
 /// Show `backdrop` behind the windows (or nothing): the surfaces it should show through
 /// become transparent.
 pub fn install(backdrop: Option<Backdrop>, cx: &mut App) {
+    if let Some(b) = &backdrop {
+        unpack(&b.image);
+    }
     let Some(settings) = backdrop.filter(|b| b.image.is_file()) else {
         cx.set_global(State(None));
         return;
