@@ -4,8 +4,7 @@
 //! lists everything the worktree's branch changes since it left that one, as a pull
 //! request does. The user's groups (Settings › Version control) split the list; test
 //! code is hidden unless asked for.
-//! Each file opens as a diff tab, split or unified. The view has its own tabs; the code
-//! tabs stay as they were.
+//! Each changed file opens as a diff tab in the same strip as ordinary files.
 
 use super::*;
 use crate::change_groups::{Class, Classifier};
@@ -15,9 +14,8 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Icon;
 use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffLinePosition, DiffMode, DiffSide, DiffState};
-use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
 
-const MAX_DIFF_TABS: usize = 10;
 /// Rows a group shows; more is not something to read file by file.
 const MAX_LISTED: usize = 1000;
 
@@ -82,14 +80,11 @@ pub struct GitView {
     show_tests: bool,
     /// Group sections folded away, by name.
     collapsed: HashSet<String>,
-    pub(super) tabs: Vec<DiffTab>,
-    pub(super) active: Option<usize>,
     /// The review note being written in a diff.
     pub(super) note: Option<super::diff_notes::DiffNote>,
     pub(super) pointer: super::diff_notes::DiffPointer,
     /// The symbol under the pointer while ⌘ is down, underlined as a link.
     pub(super) link: Option<super::diff_nav::DiffLink>,
-    tab_scroll: ScrollHandle,
     _refresh: Option<Task<()>>,
     pub(super) _activation: Option<Subscription>,
 }
@@ -105,12 +100,9 @@ impl Default for GitView {
             base: Base::Head,
             show_tests: false,
             collapsed: HashSet::new(),
-            tabs: Vec::new(),
-            active: None,
             note: None,
             pointer: Default::default(),
             link: None,
-            tab_scroll: ScrollHandle::new(),
             _refresh: None,
             _activation: None,
         }
@@ -136,7 +128,7 @@ impl GitView {
 impl KitApp {
     /// The repositories of this project: a workspace's members, else the repos in (or
     /// holding) the folder.
-    fn git_repos(&self) -> Vec<PathBuf> {
+    pub(super) fn git_repos(&self) -> Vec<PathBuf> {
         if !self.project.members.is_empty() {
             return self.project.members.clone();
         }
@@ -250,7 +242,7 @@ impl KitApp {
 
     fn open_diff(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.add_diff(change, cx) {
-            self.activate_diff(ix, window, cx);
+            self.activate_tab(ix, window, cx);
         }
     }
 
@@ -263,40 +255,29 @@ impl KitApp {
 
     /// The tab for `change` in `wt`, opened if needed, and made the active one.
     pub(super) fn add_diff_in(&mut self, wt: Worktree, change: Change, cx: &mut Context<Self>) -> usize {
-        if let Some(ix) = self.git.tabs.iter().position(|t| t.same(&wt.path, &change.path)) {
-            self.git.active = Some(ix);
+        if let Some(ix) = self.tabs.iter().position(|t| t.diff().is_some_and(|tab| tab.same(&wt.path, &change.path))) {
+            self.mark_tab_active(ix);
             return ix;
         }
         let ix = self.index_for_worktree(&wt, cx);
         let against = self.against_in(&wt.path);
         let mode = self.diff_mode();
         let state = cx.new(|cx| DiffState::new(Vec::new(), cx).with_mode(mode).with_context_lines(Some(3)));
-        let at = self.git.active.map_or(self.git.tabs.len(), |a| a + 1);
-        self.git.tabs.insert(at, DiffTab { worktree: wt, change, against, state, patch: None, ix, scroll_to: None, sources: Default::default(), message: None, _load: Task::ready(()) });
-        let mut at = at;
-        while self.git.tabs.len() > MAX_DIFF_TABS {
-            // The tab furthest from the new one goes.
-            let victim = if at > MAX_DIFF_TABS / 2 { 0 } else { self.git.tabs.len() - 1 };
-            self.git.tabs.remove(victim);
-            if victim < at {
-                at -= 1;
-            }
-        }
+        let at = self.insert_tab(TabKind::Change(DiffTab { worktree: wt, change, against, state, patch: None, ix, scroll_to: None, sources: Default::default(), message: None, _load: Task::ready(()) }));
         self.load_diff(at, cx);
-        self.git.active = Some(at);
+        self.mark_tab_active(at);
         cx.notify();
         at
     }
 
     fn load_diff(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(tab) = self.git.tabs.get_mut(ix) else { return };
+        let Some(tab) = self.tabs.get_mut(ix).and_then(OpenTab::diff_mut) else { return };
         let (dir, change, against) = (tab.worktree.path.clone(), tab.change.clone(), tab.against.clone());
         let state = tab.state.downgrade();
-        let key = (dir.clone(), change.path.clone());
         tab._load = cx.spawn(async move |this, cx| {
             let patch = cx.background_spawn(async move { git::patch(&dir, &change, &against) }).await;
             _ = this.update(cx, |this, cx| {
-                let Some(tab) = this.git.tabs.iter_mut().find(|t| t.same(&key.0, &key.1)) else { return };
+                let Some(tab) = this.tabs.iter_mut().filter_map(OpenTab::diff_mut).find(|t| t.state.downgrade() == state) else { return };
                 match patch {
                     Ok(p) if tab.patch.as_ref() == Some(&p) => {}
                     Ok(p) => {
@@ -341,80 +322,40 @@ impl KitApp {
     /// so scroll positions survive), compared with what the list now is. A file that
     /// left the list keeps its tab.
     fn git_reload_tabs(&mut self, cx: &mut Context<Self>) {
-        for ix in 0..self.git.tabs.len() {
-            let tab = &self.git.tabs[ix];
+        for ix in 0..self.tabs.len() {
+            let Some(tab) = self.tabs[ix].diff() else { continue };
             let changes = self.git.repos.iter().flat_map(|r| r.worktrees.iter()).find(|(w, _)| w.path == tab.worktree.path).and_then(|(_, c)| c.as_ref().ok());
             let fresh = changes.and_then(|c| Some((c.files.iter().chain(&c.unversioned).find(|f| f.path == tab.change.path)?.clone(), c.against.clone())));
             if let Some((change, against)) = fresh {
-                (self.git.tabs[ix].change, self.git.tabs[ix].against) = (change, against);
+                let tab = self.tabs[ix].diff_mut().unwrap();
+                (tab.change, tab.against) = (change, against);
             }
             self.load_diff(ix, cx);
-        }
-    }
-
-    pub(super) fn activate_diff(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.git.tabs.get(ix) else { return };
-        self.git.active = Some(ix);
-        self.git.tab_scroll.scroll_to_item(ix);
-        let focus = tab.state.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    pub(super) fn close_diff_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_diff_tabs(|i| i == ix, window, cx);
-    }
-
-    /// Close every diff tab `close` picks; if the active one goes, its neighbour takes over.
-    pub(super) fn close_diff_tabs(&mut self, close: impl Fn(usize) -> bool, window: &mut Window, cx: &mut Context<Self>) {
-        let was = self.git.active;
-        let active = was.and_then(|a| self.git.tabs.get(a)).map(|t| (t.worktree.path.clone(), t.change.path.clone()));
-        let mut i = 0;
-        self.git.tabs.retain(|_| {
-            i += 1;
-            !close(i - 1)
-        });
-        self.git.active = match active.and_then(|(wt, path)| self.git.tabs.iter().position(|t| t.same(&wt, &path))) {
-            Some(a) => Some(a),
-            None if self.git.tabs.is_empty() => None,
-            None => {
-                // The first tab left at or after where the active one was.
-                let gone_before = was.map_or(0, |a| (0..a).filter(|i| close(*i)).count());
-                Some(was.map_or(0, |a| a - gone_before).min(self.git.tabs.len() - 1))
-            }
-        };
-        if let Some(a) = self.git.active {
-            self.activate_diff(a, window, cx);
-        }
-        cx.notify();
-    }
-
-    pub(super) fn close_active_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(a) = self.git.active {
-            self.close_diff_at(a, window, cx);
-        }
-    }
-
-    pub(super) fn cycle_diff(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.git.tabs.len() as isize;
-        if let Some(a) = self.git.active {
-            self.activate_diff(((a as isize + step).rem_euclid(n)) as usize, window, cx);
         }
     }
 
     pub(super) fn set_diff_split(&mut self, split: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.update_settings(window, cx, |s| s.diff_split = split);
         let mode = self.diff_mode();
-        for tab in &self.git.tabs {
+        for tab in self.tabs.iter().filter_map(OpenTab::diff) {
             tab.state.update(cx, |s, cx| s.set_mode(mode, cx));
         }
         cx.notify();
     }
 
-    /// Open the changed file in the code view (at `line`, one-based), when the index
-    /// has it: worktrees outside the project are not indexed.
+    pub(super) fn jump_to_source(&mut self, _: &JumpToSource, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
+        let Some(tab) = self.active_diff() else { return };
+        if tab.change.status == Status::Deleted || tab.change.path.ends_with('/') {
+            return;
+        }
+        self.open_in_code(tab.abs_path(), None, window, cx);
+    }
+
+    /// Open the changed file in the code view (at `line`, one-based).
     fn open_in_code(&mut self, path: PathBuf, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
-        self.version_control = false;
         self.open_request(crate::launch::Request { root: None, target: Some(path), line, col: None }, window, cx);
         cx.notify();
     }
@@ -476,7 +417,7 @@ impl KitApp {
                 menu
             });
         let base_menu = wt.is_some().then(|| self.render_base_picker(cx));
-        v_flex().flex_none().px_2().pb_2().gap_1().child(repo_menu).when(wt.is_some(), |d| d.child(wt_menu)).children(base_menu)
+        v_flex().flex_none().px_2().py_2().gap_1().child(repo_menu).when(wt.is_some(), |d| d.child(wt_menu)).children(base_menu)
     }
 
     /// What the worktree is compared with: its last commit, or a branch it left.
@@ -682,7 +623,7 @@ impl KitApp {
     }
 
     fn change_rows(&self, mut list: Stateful<Div>, files: Vec<Change>, nested: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let active = self.git.active.and_then(|a| self.git.tabs.get(a));
+        let active = self.active_diff();
         let wt = self.git.worktree.clone();
         let total = files.len();
         for change in files.into_iter().take(MAX_LISTED) {
@@ -706,6 +647,9 @@ impl KitApp {
         let theme = cx.theme();
         let (muted, hover, active_bg) = (theme.muted_foreground, theme.list_hover, theme.list_active);
         let (added, removed) = (change.added, change.removed);
+        let source_path = self.selected_worktree().map(|wt| wt.path.join(&change.path));
+        let source_disabled = folder || change.status == Status::Deleted || source_path.is_none();
+        let owner = cx.entity().downgrade();
         let tip: SharedString = match &change.old_path {
             Some(old) => format!("{}: {old} → {}", change.status.describe(), change.path).into(),
             None => format!("{}: {}", change.status.describe(), change.path).into(),
@@ -735,68 +679,19 @@ impl KitApp {
             .child(div().flex_none().max_w(relative(0.7)).truncate().text_color(color).child(if folder { format!("{name}/") } else { name }))
             .child(div().flex_1().min_w_0().truncate().text_xs().text_color(muted).children(dir))
             .child(counts)
-    }
-
-    /// Diff tabs, styled like the code tabs; the name coloured by status, as IntelliJ
-    /// colours its editor tabs.
-    pub(super) fn render_diff_tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.git.tabs.is_empty() {
-            return None;
-        }
-        let names: Vec<String> = self.git.tabs.iter().map(|t| t.change.path.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_string()).collect();
-        let mut bar = h_flex().id("diff-tabs").flex_1().min_w_0().h_full().gap_1().overflow_x_scroll().track_scroll(&self.git.tab_scroll);
-        for (ix, tab) in self.git.tabs.iter().enumerate() {
-            let active = self.git.active == Some(ix);
-            let dup = names.iter().filter(|n| **n == names[ix]).count() > 1;
-            let detail = if dup { tab.change.path.rsplit('/').nth(1).map(str::to_string) } else { None };
-            let icon = icons::icon(icons::ext_icon(Path::new(&names[ix])), cx);
-            let color = status_color(tab.change.status, cx);
-            let since = tab.against.branch.as_ref().map(|b| format!("\n{}", tf!("Since {branch}", branch = b))).unwrap_or_default();
-            let tip: SharedString = format!("{}: {}\n{} — {}{since}", tab.change.status.describe(), tab.change.path, tab.worktree.label(), tab.worktree.path.display()).into();
-            let theme = cx.theme();
-            let (muted, fg, active_bg, hover) = (theme.muted_foreground, theme.foreground, theme.secondary_active, theme.list_hover);
-            let close = div()
-                .id(("diff-tab-close", ix))
-                .flex_none()
-                .size(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .text_color(muted)
-                .when(!active, |d| d.invisible().group_hover("diff-tab", |s| s.visible()))
-                .hover(|s| s.bg(hover).text_color(fg))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.close_diff_at(ix, window, cx);
-                }))
-                .child(Icon::new(Lucide::X).size(px(12.)));
-            let el = h_flex()
-                .id(("diff-tab", ix))
-                .group("diff-tab")
-                .flex_none()
-                .h(px(30.))
-                .pl_2p5()
-                .pr_1()
-                .gap_1p5()
-                .rounded(px(7.))
-                .when(active, |d| d.bg(active_bg))
-                .when(!active, |d| d.hover(|s| s.bg(hover)))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .text_sm()
-                .cursor_pointer()
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(cx.listener(move |this, _, window, cx| this.activate_diff(ix, window, cx)))
-                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_diff_at(ix, window, cx)))
-                .child(icon)
-                .child(div().max_w(px(220.)).truncate().text_color(color).when(!active, |d| d.opacity(0.85)).child(names[ix].clone()))
-                .children(detail.map(|p| div().text_xs().text_color(muted).child(p)))
-                .child(close);
-            let el = self.tab_behaviour(el, super::tab_strip::Strip::Diff, ix, self.git.tabs.len(), names[ix].clone().into(), cx);
-            bar = bar.child(el);
-        }
-        Some(bar.into_any_element())
+            .context_menu(move |menu, _, _| {
+                let owner = owner.clone();
+                let path = source_path.clone();
+                menu.item(PopupMenuItem::new(t("Jump to source"))
+                    .icon(Icon::new(Lucide::Code))
+                    .action(Box::new(JumpToSource))
+                    .disabled(source_disabled)
+                    .on_click(move |_, window, cx| {
+                        if let Some(path) = &path {
+                            _ = owner.update(cx, |this, cx| this.open_in_code(path.clone(), None, window, cx));
+                        }
+                    }))
+            })
     }
 
     /// Split / unified, in the toolbar.
@@ -827,17 +722,7 @@ impl KitApp {
 
     pub(super) fn render_diff_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let Some(tab) = self.git.active.and_then(|a| self.git.tabs.get(a)) else {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(t("Choose a changed file on the left"))
-                .into_any_element();
-        };
+        let Some(tab) = self.active_diff() else { return div().into_any_element(); };
         let notice = tab.message.clone().map(|m| div().flex_none().px_4().py_2().text_sm().text_color(theme.muted_foreground).border_b_1().border_color(theme.border).child(m));
         let owner = cx.entity().downgrade();
         let path = tab.abs_path();
@@ -856,7 +741,7 @@ impl KitApp {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(Lucide::Code))
-                    .label("Open in code")
+                    .label(t("Jump to source"))
                     .disabled(deleted)
                     .tooltip(t("Open this file in the code view (⌘-click on a symbol goes to its definition, elsewhere on a line to that line)"))
                     .on_click(move |_, window, cx| {
@@ -918,7 +803,7 @@ fn picker_button(id: &'static str, icon: Lucide, label: String, count: Option<us
 
 /// IntelliJ's file status colours (Darcula / IntelliJ Light): blue changed, green new,
 /// grey deleted, red-brown unversioned, red conflicted.
-fn status_color(status: Status, cx: &App) -> Hsla {
+pub(super) fn status_color(status: Status, cx: &App) -> Hsla {
     let dark = cx.theme().is_dark();
     let hex = match (status, dark) {
         (Status::Modified | Status::Renamed, true) => 0x6897BB,

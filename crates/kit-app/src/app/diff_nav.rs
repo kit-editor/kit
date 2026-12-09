@@ -100,7 +100,7 @@ impl KitApp {
         {
             if let Some((line, old)) = self.line_in_diff(&src, target) {
                 let position = DiffLinePosition::new(at.position().path().clone(), diff_side(old), line);
-                let state = self.git.active.and_then(|a| self.git.tabs.get(a)).map(|t| t.state.clone());
+                let state = self.active_diff().map(|t| t.state.clone());
                 if let Some(state) = state.filter(|s| s.read(cx).has_line(&position)) {
                     state.update(cx, |s, cx| s.scroll_to_line(position, cx));
                     cx.notify();
@@ -118,19 +118,19 @@ impl KitApp {
     /// Open the diff of the file `target` is declared in, when the worktree changed it.
     fn open_changed_target(&mut self, src: &DiffSource, target: &Target, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Target::Decl(d) = target else { return false };
-        let (Some(index), Some(tab)) = (self.indexes.get(src.file.ix), self.git.active.and_then(|a| self.git.tabs.get(a))) else { return false };
+        let (Some(index), Some(tab)) = (self.indexes.get(src.file.ix), self.active_diff()) else { return false };
         let d = index.decl(*d);
         let Some((wt, change)) = self.git.change_at(&tab.worktree.path, &index.abs_path(d.file)) else { return false };
         let line = d.line as usize + 1;
         let ix = self.add_diff_in(wt, change, cx);
-        let tab = &mut self.git.tabs[ix];
+        let tab = self.tabs[ix].diff_mut().expect("diff tab");
         let state = tab.state.clone();
         let file = state.read(cx).files().first().map(|f| f.path().clone());
         match file {
             Some(file) => state.update(cx, |s, cx| s.scroll_to_line(DiffLinePosition::new(file, DiffSide::Modified, line), cx)),
             None => tab.scroll_to = Some(line),
         }
-        self.activate_diff(ix, window, cx);
+        self.activate_tab(ix, window, cx);
         true
     }
 
@@ -146,7 +146,7 @@ impl KitApp {
     }
 
     fn resolve_in_diff(&mut self, at: &DiffTextPosition) -> Option<(Rc<DiffSource>, Resolution)> {
-        let ix = self.git.active?;
+        let ix = self.active?;
         let src = self.diff_source(ix, at.position().side() == DiffSide::Original)?;
         let res = src.resolve(self.indexes.get(src.file.ix)?, at.position().line(), at.offset())?;
         Some((src, res))
@@ -154,7 +154,7 @@ impl KitApp {
 
     /// Side `old` of diff tab `ix`, parsed once per patch.
     fn diff_source(&mut self, ix: usize, old: bool) -> Option<Rc<DiffSource>> {
-        let tab = self.git.tabs.get(ix)?;
+        let tab = self.tabs.get(ix)?.diff()?;
         if let Some(cached) = &tab.sources[old as usize] {
             return cached.clone();
         }
@@ -163,7 +163,7 @@ impl KitApp {
         let patch = tab.patch.as_deref()?;
         let file = tab.abs_path().strip_prefix(&index.root).ok().and_then(|rel| index.file_by_path(rel));
         let source = file.and_then(|id| DiffSource::parse(&index, FileRef { ix: tab.ix, id }, patch, old)).map(Rc::new);
-        self.git.tabs[ix].sources[old as usize] = Some(source.clone());
+        self.tabs[ix].diff_mut()?.sources[old as usize] = Some(source.clone());
         source
     }
 }

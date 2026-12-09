@@ -24,7 +24,10 @@ const SHORTCUTS: &[(&str, &str)] = &[
     (n("Go to definition"), n("⌘B  ·  ⌘-click")),
     (n("Implementations"), "⌥⌘B"),
     (n("Find usages"), "⌥F7"),
+    (n("Copy absolute path"), "⇧⌘C"),
     (n("Back / forward"), n("⌘[  ·  ⌘]  ·  mouse buttons")),
+    (n("Expand selected"), "⌘+"),
+    (n("Collapse all"), "⌘-"),
     (n("Close tab"), n("⌘W  ·  middle click")),
     (n("Next / previous tab"), "⌘⇧]  ·  ⌘⇧["),
     (n("Results panel"), "⌘3"),
@@ -70,11 +73,19 @@ impl KitApp {
         let after = settings.workspace_index(&self.project).map(|i| &settings.workspaces[i]);
         let regroup = before.is_some() != after.is_some();
         let changed = before != after || self.settings.folder_rules(&self.project) != settings.folder_rules(&self.project);
+        let test_patterns_changed = self.settings.git.test_patterns != settings.git.test_patterns;
         let regroup_changes = self.settings.git != settings.git && self.git.loaded();
         self.settings = settings;
-        if regroup { self.rebuild_tree(cx); } else if changed { self.refresh_visible_tree(cx); }
+        if regroup { self.rebuild_tree(cx); } else if changed || (test_patterns_changed && self.file_view == file_views::FileView::Tests) { self.refresh_visible_tree(cx); }
         if regroup_changes { self.git_refresh(cx); }
         cx.notify();
+    }
+
+    /// Select the sidebar only: the active editor tab and its state are untouched.
+    pub(super) fn show_git_sidebar(&mut self, git: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.git_sidebar = git;
+        self.show_settings(false, window, cx);
+        if git { self.git_refresh(cx); } else { self.refresh_changed_files(cx); }
     }
 
     pub(super) fn sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -87,23 +98,20 @@ impl KitApp {
                 Button::new("sidebar-code")
                     .ghost()
                     .icon(Icon::new(Lucide::Code))
-                    .selected(!self.settings_open && !self.version_control)
+                    .selected(!self.settings_open && !self.git_sidebar)
                     .tooltip("Code")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.version_control = false;
-                        this.show_settings(false, window, cx);
+                        this.show_git_sidebar(false, window, cx);
                     })),
             )
             .child(
                 Button::new("sidebar-git")
                     .ghost()
                     .icon(Icon::new(Lucide::GitPullRequest))
-                    .selected(!self.settings_open && self.version_control)
+                    .selected(!self.settings_open && self.git_sidebar)
                     .tooltip(t("Version control"))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.version_control = true;
-                        this.show_settings(false, window, cx);
-                        this.git_refresh(cx);
+                        this.show_git_sidebar(true, window, cx);
                     })),
             )
             .child(div().flex_1())
@@ -314,7 +322,7 @@ impl KitApp {
                     .label(name)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.update_settings(window, cx, |s| s.language = language);
-                        // Text built once (the window title, menus) follows on the next render.
+                        crate::app_menu::set_menus(cx);
                         window.refresh();
                     })),
             );

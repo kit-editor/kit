@@ -156,7 +156,7 @@ impl Classifier {
 
     /// `text` reads the file, once, and only when a rule asks for it.
     pub fn classify(&self, path: &str, text: impl FnOnce() -> Option<String>) -> Class {
-        if self.tests.iter().any(|p| p.matches(path)) {
+        if self.is_test(path) {
             return Class { test: true, group: None };
         }
         let mut text = Some(text);
@@ -171,6 +171,10 @@ impl Classifier {
             })
         });
         Class { test: false, group }
+    }
+
+    pub fn is_test(&self, path: &str) -> bool {
+        self.tests.iter().any(|p| p.matches(path))
     }
 }
 

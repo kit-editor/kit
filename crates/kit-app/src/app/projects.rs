@@ -76,7 +76,8 @@ impl KitApp {
 
     pub(super) fn edit_workspace(&mut self, editing: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let original = editing.and_then(|i| self.settings.workspaces.get(i)).cloned();
-        let existing = original.clone().unwrap_or_default();
+        let mut existing = original.clone().unwrap_or_default();
+        existing.prune_layout();
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(t("Name, e.g. Marcando")).default_value(existing.name.clone()));
         let changes = cx.subscribe(&name, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) { cx.notify(); }
@@ -106,7 +107,7 @@ impl KitApp {
         ws.name = draft.name.read(cx).value().trim().to_owned();
         if let Some(i) = existing { ws.ungrouped_sort = latest.workspaces[i].ungrouped_sort; }
         ws.open_on_startup = existing.is_some_and(|i| latest.workspaces[i].open_on_startup);
-        ws.root_order = ws.ordered_roots();
+        ws.prune_layout();
         for row in &mut ws.root_order {
             if let WorkspaceRow::Group(key) = row && let Some(g) = draft.groups.iter().find(|g| &g.key == key) {
                 *key = g.name.read(cx).value().trim().to_owned();
@@ -200,6 +201,11 @@ impl KitApp {
                     let el = el.child(handle).when(!draft.groups.is_empty(), |el| {
                         el.child(self.repo_group_selector(draft, repo, i, cx))
                     });
+                    let repo = repo.clone();
+                    let el = el.child(Button::new(("repo-remove", i)).ghost().small().icon(IconName::Close)
+                        .tooltip(t("Remove from workspace"))
+                        .accessibility_label(t("Remove from workspace"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_repos(vec![repo.clone()], false, cx))));
                     panel = panel.child(drag.target(el, nested));
                 }
             }
@@ -224,7 +230,7 @@ impl KitApp {
                                 if let Some(key) = &key {
                                     d.layout.move_row(&WorkspaceRow::Repo(repo.clone()), &WorkspaceRow::Group(key.clone()), crate::workspace_order::Placement::Inside);
                                 } else {
-                                    for g in &mut d.layout.groups { g.repos.retain(|p| p != &repo); }
+                                    d.layout.ungroup_repo(&repo);
                                 }
                             }
                             cx.notify();
@@ -238,13 +244,7 @@ impl KitApp {
     fn toggle_repos(&mut self, repos: Vec<PathBuf>, on: bool, cx: &mut Context<Self>) {
         if let Some(d) = self.workspace_draft.as_mut() {
             for r in repos {
-                if on {
-                    if !d.layout.repos.contains(&r) { d.layout.repos.push(r); }
-                } else {
-                    d.layout.repos.retain(|p| p != &r);
-                    for g in &mut d.layout.groups { g.repos.retain(|p| p != &r); }
-                    d.layout.root_order.retain(|row| row != &WorkspaceRow::Repo(r.clone()));
-                }
+                d.layout.set_repo_selected(&r, on);
             }
             cx.notify();
         }
@@ -409,6 +409,7 @@ impl KitApp {
         // Chosen repos outside every project folder stay visible, so saving keeps them.
         let listed: BTreeSet<&PathBuf> = groups.iter().flat_map(|(_, r)| r).collect();
         let others: Vec<PathBuf> = draft.layout.repos.iter().filter(|r| !listed.contains(r)).cloned().collect();
+        let other_group_index = groups.len();
         if !others.is_empty() {
             groups.push((t("Other folders").into(), others));
         }
@@ -423,9 +424,11 @@ impl KitApp {
             let mut grid = h_flex().flex_wrap().gap_y_1();
             for (j, repo) in repos.into_iter().enumerate() {
                 let checked = draft.layout.repos.contains(&repo);
+                let other = g == other_group_index;
+                let label = if other { home_relative(&repo) } else { repo_name(&repo) };
                 let this = cx.entity().downgrade();
                 grid = grid.child(
-                    div().w(relative(1. / 3.)).pr_2().child(Checkbox::new(("repo", g * 10_000 + j)).label(repo_name(&repo)).checked(checked).on_click(
+                    div().w(relative(if other { 1. } else { 1. / 3. })).pr_2().child(Checkbox::new(("repo", g * 10_000 + j)).label(label).checked(checked).on_click(
                         move |on, _, cx| {
                             let repo = repo.clone();
                             _ = this.update(cx, |this, cx| this.toggle_repos(vec![repo], *on, cx));

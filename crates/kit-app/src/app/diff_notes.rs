@@ -60,10 +60,6 @@ impl KitApp {
         file.strip_prefix(&self.project.root).map_or_else(|_| file.to_path_buf(), Path::to_path_buf)
     }
 
-    fn active_diff(&self) -> Option<&DiffTab> {
-        self.git.active.and_then(|a| self.git.tabs.get(a))
-    }
-
     /// A new note on `range` of the active diff.
     fn start_diff_note(&mut self, range: &DiffLineRange, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_diff() else { return };
@@ -201,10 +197,9 @@ impl KitApp {
     /// From the review panel: the note's line in its open diff tab. False when no diff tab
     /// shows the file.
     pub(super) fn show_note_in_diff(&mut self, path: &Path, start: u32, old: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(ix) = self.git.tabs.iter().position(|t| self.note_path(&t.abs_path()) == path) else { return false };
-        self.version_control = true;
-        self.activate_diff(ix, window, cx);
-        let state = self.git.tabs[ix].state.clone();
+        let Some(ix) = self.tabs.iter().position(|t| t.diff().is_some_and(|tab| self.note_path(&tab.abs_path()) == path)) else { return false };
+        self.activate_tab(ix, window, cx);
+        let state = self.tabs[ix].diff().expect("diff tab").state.clone();
         state.update(cx, |s, cx| {
             if let Some(file) = s.files().first().map(|f| f.path().clone()) {
                 s.scroll_to_line(DiffLinePosition::new(file, diff_side(old), start as usize + 1), cx);

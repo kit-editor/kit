@@ -1,12 +1,14 @@
 //! Editor tabs, IntelliJ style: one read-only editor per open file (so scroll position,
-//! cursor and folds survive switching), at most `MAX_TABS`, least recently used closes first.
+//! cursor and folds survive switching). Code and change tabs share one strip; the
+//! least recently used tab of a kind closes past its existing limit.
 
 use super::*;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::FoldRange;
+use super::git_view::DiffTab;
 
-/// IntelliJ's default tab limit.
+/// Existing per-kind tab limit.
 pub const MAX_TABS: usize = 10;
 
 pub struct Tab {
@@ -20,9 +22,40 @@ pub struct Tab {
     _imports: Option<Subscription>,
 }
 
+/// One strip and one active position, regardless of which sidebar opened a tab.
+pub(super) enum TabKind {
+    Code(Tab),
+    Change(DiffTab),
+}
+
+pub(super) struct OpenTab {
+    kind: TabKind,
+    used: u64,
+}
+
+impl OpenTab {
+    pub(super) fn code(&self) -> Option<&Tab> {
+        if let TabKind::Code(tab) = &self.kind { Some(tab) } else { None }
+    }
+
+    pub(super) fn diff(&self) -> Option<&DiffTab> {
+        if let TabKind::Change(tab) = &self.kind { Some(tab) } else { None }
+    }
+
+    pub(super) fn diff_mut(&mut self) -> Option<&mut DiffTab> {
+        if let TabKind::Change(tab) = &mut self.kind { Some(tab) } else { None }
+    }
+}
+
+
 impl KitApp {
+    /// Active ordinary-file editor; a change tab has its own DiffState instead.
     pub(super) fn active_tab(&self) -> Option<&Tab> {
-        self.tabs.get(self.active?)
+        self.tabs.get(self.active?)?.code()
+    }
+
+    pub(super) fn active_diff(&self) -> Option<&DiffTab> {
+        self.tabs.get(self.active?)?.diff()
     }
 
     pub(super) fn current(&self) -> Option<FileRef> {
@@ -46,7 +79,7 @@ impl KitApp {
     /// The tab for `file`, opening it (and closing the least recently used one past
     /// `MAX_TABS`) if needed. `None` if the file can't be read.
     pub(super) fn ensure_tab(&mut self, file: FileRef, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
-        if let Some(ix) = self.tabs.iter().position(|t| t.file == file) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.code().is_some_and(|tab| tab.file == file)) {
             return Some(ix);
         }
         let index = self.indexes.get(file.ix).cloned()?;
@@ -63,35 +96,44 @@ impl KitApp {
         let imports = import_block(&src).map(|block| fold_imports(&editor, block, cx));
         shared.borrow_mut().current = index.ctx_from_source(file.id, src);
         let notes = Self::new_note_decorations(&editor, window, cx);
-        // New tabs go right of the active one, like IntelliJ.
-        let at = self.active.map_or(self.tabs.len(), |a| a + 1);
-        self.tabs.insert(at, Tab { file, editor, shared, notes, _imports: imports });
+        let at = self.insert_tab(TabKind::Code(Tab { file, editor, shared, notes, _imports: imports }));
         self.sync_note_marks(cx);
-        if let Some(a) = self.active.as_mut()
-            && *a >= at
-        {
-            *a += 1;
-        }
-        let mut at = at;
-        while self.tabs.len() > MAX_TABS {
-            let Some(victim) = self.lru_tab(Some(at)) else { break };
+        Some(at)
+    }
+
+    /// New tabs go right of the active one. Preserve the previous allowance of ten
+    /// ordinary files and ten changes without having separate strips.
+    pub(super) fn insert_tab(&mut self, kind: TabKind) -> usize {
+        let is_diff = matches!(&kind, TabKind::Change(_));
+        let mut at = self.active.map_or(self.tabs.len(), |a| a + 1);
+        self.tabs.insert(at, OpenTab { kind, used: 0 });
+        let same_kind = |tab: &OpenTab| tab.diff().is_some() == is_diff;
+        while self.tabs.iter().filter(|t| same_kind(t)).count() > MAX_TABS {
+            let victim = (0..self.tabs.len()).filter(|&i| i != at && same_kind(&self.tabs[i]))
+                .min_by_key(|&i| self.tabs[i].used).unwrap();
             self.tabs.remove(victim);
-            if victim < at {
-                at -= 1;
-            }
+            if victim < at { at -= 1; }
             self.active = self.active.and_then(|a| match a.cmp(&victim) {
                 std::cmp::Ordering::Less => Some(a),
                 std::cmp::Ordering::Equal => None,
                 std::cmp::Ordering::Greater => Some(a - 1),
             });
         }
-        Some(at)
+        at
     }
 
-    /// The least recently shown tab, never `keep`.
-    fn lru_tab(&self, keep: Option<usize>) -> Option<usize> {
-        let age = |f: FileRef| self.recent.iter().position(|&r| r == f).map_or(-1, |p| p as isize);
-        (0..self.tabs.len()).filter(|&i| Some(i) != keep).min_by_key(|&i| age(self.tabs[i].file))
+    /// Activation without a window is also used by the development startup path.
+    pub(super) fn mark_tab_active(&mut self, ix: usize) {
+        if ix >= self.tabs.len() { return; }
+        if self.active != Some(ix) {
+            self.git.pointer = Default::default();
+            self.git.link = None;
+            self.selection_button = Default::default();
+        }
+        self.active = Some(ix);
+        self.tab_clock += 1;
+        self.tabs[ix].used = self.tab_clock;
+        self.tab_scroll.scroll_to_item(ix);
     }
 
     fn new_editor(&self, shared: &Rc<RefCell<Shared>>, lang: &'static str, src: String, window: &mut Window, cx: &mut Context<Self>) -> Entity<EditorState> {
@@ -129,57 +171,51 @@ impl KitApp {
         })
     }
 
-    /// Show tab `ix` (no history entry; `jump` records that).
+    /// Show any tab without changing the sidebar or recording a navigation jump.
     pub(super) fn activate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(ix) else { return };
-        let file = tab.file;
-        let focus = tab.editor.focus_handle(cx);
-        self.active = Some(ix);
+        let (focus, file) = match &tab.kind {
+            TabKind::Code(tab) => (tab.editor.focus_handle(cx), Some(tab.file)),
+            TabKind::Change(tab) => (tab.state.read(cx).focus_handle(cx), None),
+        };
+        self.mark_tab_active(ix);
         self.settings_open = false;
-        self.recent.retain(|&f| f != file);
-        self.recent.push(file);
-        self.tab_scroll.scroll_to_item(ix);
-        if let Some(index) = self.indexes.get(file.ix).cloned() {
-            crate::recent_files::remember(&index.abs_path(file.id));
-            if file.ix == WORKSPACE {
-                let id: SharedString = index.files[file.id as usize].path.to_string_lossy().to_string().into();
-                self.reveal_sidebar_item(&id, ScrollStrategy::Center, cx);
+        if let Some(file) = file {
+            self.recent.retain(|&f| f != file);
+            self.recent.push(file);
+            if let Some(index) = self.indexes.get(file.ix) {
+                crate::recent_files::remember(&index.abs_path(file.id));
             }
         }
         focus.focus(window, cx);
         cx.notify();
     }
 
-    /// Switch tabs as the user does (click, ⌘⇧]): recorded in back / forward history,
-    /// so the mouse back button returns to the previous file, as in IntelliJ.
+    /// Switching to a code tab still records its cursor location in navigation history.
     pub(super) fn switch_to_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(ix) else { return };
-        let st = tab.editor.read(cx);
-        let p = st.text().offset_to_point(st.cursor());
-        let loc = Loc { file: tab.file, line: p.row as u32, col: p.column as u32 };
-        self.jump(loc, window, cx);
+        if let Some(tab) = tab.code() {
+            let st = tab.editor.read(cx);
+            let p = st.text().offset_to_point(st.cursor());
+            let loc = Loc { file: tab.file, line: p.row as u32, col: p.column as u32 };
+            self.jump(loc, window, cx);
+        } else {
+            self.activate_tab(ix, window, cx);
+        }
     }
 
     pub(super) fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_code_tabs(|i| i == ix, window, cx);
+        self.close_tabs(|i| i == ix, window, cx);
     }
 
-    /// Close every tab `close` picks; if the active one goes, the most recently used of
-    /// the rest takes over, like IntelliJ's "activate most recently opened tab".
-    pub(super) fn close_code_tabs(&mut self, close: impl Fn(usize) -> bool, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self.active.and_then(|a| self.tabs.get(a)).map(|t| t.file);
+    /// Context menu and keyboard close operations use the same mixed strip.
+    pub(super) fn close_tabs(&mut self, close: impl Fn(usize) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active.filter(|&a| !close(a)).map(|a| a - (0..a).filter(|&i| close(i)).count());
         let mut i = 0;
-        self.tabs.retain(|_| {
-            i += 1;
-            !close(i - 1)
-        });
-        self.active = active.and_then(|f| self.tabs.iter().position(|t| t.file == f));
+        self.tabs.retain(|_| { i += 1; !close(i - 1) });
+        self.active = active;
         if self.active.is_none() {
-            let next = (0..self.tabs.len()).max_by_key(|&i| {
-                let f = self.tabs[i].file;
-                self.recent.iter().position(|&r| r == f).map_or(-1, |p| p as isize)
-            });
-            match next {
+            match (0..self.tabs.len()).max_by_key(|&i| self.tabs[i].used) {
                 Some(n) => self.activate_tab(n, window, cx),
                 None => self.focus_handle.focus(window, cx),
             }
@@ -191,25 +227,19 @@ impl KitApp {
         if self.settings_open {
             self.settings_open = false;
             cx.notify();
-        } else if self.version_control {
-            self.close_active_diff(window, cx);
         } else if let Some(a) = self.active {
             self.close_tab_at(a, window, cx);
         }
     }
 
     pub(super) fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.version_control {
-            self.cycle_diff(1, window, cx);
-        } else if let Some(a) = self.active {
+        if let Some(a) = self.active {
             self.switch_to_tab((a + 1) % self.tabs.len(), window, cx);
         }
     }
 
     pub(super) fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.version_control {
-            self.cycle_diff(-1, window, cx);
-        } else if let Some(a) = self.active {
+        if let Some(a) = self.active {
             self.switch_to_tab((a + self.tabs.len() - 1) % self.tabs.len(), window, cx);
         }
     }
@@ -220,18 +250,33 @@ impl KitApp {
         if self.tabs.is_empty() {
             return None;
         }
-        let paths: Vec<PathBuf> = self.tabs.iter().map(|t| self.indexes.get(t.file.ix).map(|i| i.files[t.file.id as usize].path.clone()).unwrap_or_default()).collect();
+        let paths: Vec<PathBuf> = self.tabs.iter().map(|tab| match &tab.kind {
+            TabKind::Code(tab) => self.indexes.get(tab.file.ix).map(|i| i.files[tab.file.id as usize].path.clone()).unwrap_or_default(),
+            TabKind::Change(tab) => PathBuf::from(&tab.change.path),
+        }).collect();
         let names: Vec<String> = paths.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).collect();
         let mut bar = h_flex().id("tabs").flex_1().min_w_0().h_full().gap_1().overflow_x_scroll().track_scroll(&self.tab_scroll);
         for (ix, tab) in self.tabs.iter().enumerate() {
             let active = self.active == Some(ix);
             let path = paths[ix].to_string_lossy().to_string();
-            let branch = self.indexes.label(tab.file.ix).cloned();
-            // Same file name twice: add the parent folder, as IntelliJ does.
-            let parent = (names.iter().filter(|n| **n == names[ix]).count() > 1)
-                .then(|| path.rsplit('/').nth(1).map(str::to_string))
-                .flatten();
-            let icon = icons::icon(self.indexes.get(tab.file.ix).map_or("file", |index| icons::file_icon(index, tab.file.id)), cx);
+            let change = tab.diff();
+            let is_diff = change.is_some();
+            let title = if is_diff { tf!("Change: {name}", name = names[ix]) } else { names[ix].clone() };
+            let branch = tab.code().and_then(|tab| self.indexes.label(tab.file.ix).cloned());
+            // Same names within the same kind: add the parent folder.
+            let parent = (names.iter().enumerate().filter(|(i, n)| **n == names[ix] && self.tabs[*i].diff().is_some() == is_diff).count() > 1)
+                .then(|| path.rsplit('/').nth(1).map(str::to_string)).flatten();
+            let (icon, color, tip): (AnyElement, Option<Hsla>, SharedString) = match &tab.kind {
+                TabKind::Code(tab) => (
+                    icons::icon(self.indexes.get(tab.file.ix).map_or("file", |index| icons::file_icon(index, tab.file.id)), cx), None,
+                    match &branch { Some(branch) => format!("{path} @ {branch}").into(), None => path.clone().into() }),
+                TabKind::Change(tab) => {
+                    let color = git_view::status_color(tab.change.status, cx);
+                    let since = tab.against.branch.as_ref().map(|b| format!("\n{}", tf!("Since {branch}", branch = b))).unwrap_or_default();
+                    (Icon::new(Lucide::GitCompare).small().text_color(color).into_any_element(), Some(color),
+                        format!("{}: {}\n{} — {}{since}", tab.change.status.describe(), tab.change.path, tab.worktree.label(), tab.worktree.path.display()).into())
+                }
+            };
             let theme = cx.theme();
             let (muted, fg, active_bg, hover) = (theme.muted_foreground, theme.foreground, theme.secondary_active, theme.list_hover);
             let close = div()
@@ -253,6 +298,9 @@ impl KitApp {
                 .child(Icon::new(Lucide::X).size(px(12.)));
             let tab = h_flex()
                 .id(("tab", ix))
+                .role(Role::Tab)
+                .aria_label(title.clone())
+                .aria_selected(active)
                 .group("tab")
                 .flex_none()
                 .h(px(30.))
@@ -266,21 +314,15 @@ impl KitApp {
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .text_sm()
                 .cursor_pointer()
-                .tooltip({
-                    let path: SharedString = match &branch {
-                        Some(branch) => format!("{path} @ {branch}").into(),
-                        None => path.into(),
-                    };
-                    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(path.clone()).build(window, cx)
-                })
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| this.switch_to_tab(ix, window, cx)))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab_at(ix, window, cx)))
                 .child(icon)
-                .child(div().max_w(px(220.)).truncate().child(names[ix].clone()))
+                .child(div().max_w(px(220.)).truncate().when_some(color, |d, color| d.text_color(color)).child(title.clone()))
                 .children(parent.map(|p| div().text_xs().text_color(muted).child(p)))
                 .children(branch.map(|b| div().max_w(px(120.)).truncate().text_xs().text_color(muted).child(b)))
                 .child(close);
-            let tab = self.tab_behaviour(tab, super::tab_strip::Strip::Code, ix, self.tabs.len(), names[ix].clone().into(), cx);
+            let tab = self.tab_behaviour(tab, ix, self.tabs.len(), title.into(), cx);
             bar = bar.child(tab);
         }
         Some(bar)
@@ -360,5 +402,80 @@ mod tests {
     #[test]
     fn single_import_is_not_folded() {
         assert!(import_block("import a.B\n\nclass X\n").is_none());
+    }
+}
+
+#[cfg(test)]
+mod mixed_tab_tests {
+    use crate::{app::{KitApp, indexes::FileRef}, git::{Change, Status, Worktree}, project::Project};
+    use gpui_kit::{AppContext, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use gpui_kit::test::TestWindowExt;
+    use std::path::Path;
+
+    #[gpui_kit::test]
+    fn file_and_change_tabs_stay_in_one_pane_when_switching_sidebars(cx: &mut TestAppContext) {
+        let directory = std::env::temp_dir().join(format!("kit-mixed-tabs-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let directory = directory.canonicalize().unwrap();
+        std::fs::write(directory.join("App.kt"), "class App\n").unwrap();
+        let project = Project::folder(directory.clone());
+        let (window, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::themes::Catalog::reload(cx);
+            crate::bind_keys(cx);
+            cx.set_global(crate::Projects::default());
+            gpui_kit::open_window(WindowOptions { window_bounds: Some(WindowBounds::centered(None, size(px(1200.), px(800.)), cx)), ..Default::default() }, cx,
+                |window, cx| cx.new(|cx| KitApp::new(project, window, cx))).unwrap()
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            let editor = view.update(cx, |app, cx| {
+                let file = FileRef::workspace(app.index().unwrap().file_by_path(Path::new("App.kt")).unwrap());
+                let at = app.ensure_tab(file, window, cx).unwrap();
+                // No persistent recent-file writes in this test.
+                app.mark_tab_active(at);
+                app.active_tab().unwrap().editor.clone()
+            });
+            window.render_frame(cx);
+            window.click("sidebar-git", cx);
+            assert!(view.read(cx).git_sidebar);
+            assert_eq!(view.read(cx).active_tab().unwrap().editor, editor);
+            assert_eq!(window.find(("tab", 0usize)).label(), Some("App.kt"));
+            let diff = view.update(cx, |app, cx| {
+                let worktree = Worktree { path: directory.clone(), branch: Some("main".into()), head: String::new(), main: true };
+                let change = Change { path: "App.kt".into(), old_path: None, status: Status::Modified, added: Some(1), removed: Some(1) };
+                let at = app.add_diff_in(worktree.clone(), change.clone(), cx);
+                assert_eq!(app.add_diff_in(worktree, change, cx), at, "same diff is reused");
+                app.activate_tab(at, window, cx);
+                app.active_diff().unwrap().state.clone()
+            });
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).tabs.len(), 2);
+            assert_eq!(window.find(("tab", 0usize)).selected(), Some(false));
+            let change_label = window.find(("tab", 1usize));
+            assert!(matches!(change_label.label(), Some("Change: App.kt" | "Wijziging: App.kt")));
+            assert_eq!(change_label.selected(), Some(true));
+            window.click("sidebar-code", cx);
+            assert!(!view.read(cx).git_sidebar);
+            assert_eq!(view.read(cx).active_diff().unwrap().state, diff);
+            view.update(cx, |app, cx| {
+                app.mark_tab_active(0);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).active_tab().unwrap().editor, editor);
+            window.click(("tab", 1usize), cx);
+            assert_eq!(view.read(cx).active_diff().unwrap().state, diff);
+            assert!(!view.read(cx).git_sidebar);
+            view.update(cx, |app, cx| {
+                // Reordering and closing operate on both kinds in the same strip.
+                super::super::tab_strip::move_item(&mut app.tabs, &mut app.active, 1, 0);
+                assert_eq!(app.active_diff().unwrap().state, diff);
+                app.close_tab_at(1, window, cx);
+                assert_eq!(app.tabs.len(), 1);
+                assert_eq!(app.active_diff().unwrap().state, diff);
+            });
+        }).unwrap();
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

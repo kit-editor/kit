@@ -88,9 +88,8 @@ pub fn parse_args(args: impl IntoIterator<Item = String>, cwd: &Path) -> Request
     req
 }
 
-/// The folder Kit indexes for `req`, given the projects it already knows (open windows
-/// first, then recent ones): the deepest of those holding the target, else the target's
-/// git repository, else the target folder itself.
+/// The folder Kit indexes for `req`, given the projects in open windows: the deepest
+/// of those holding the target, else the target's git repository, else the target folder itself.
 pub fn resolve_root(req: &Request, known: &[PathBuf]) -> Option<PathBuf> {
     if let Some(root) = &req.root {
         return Some(root.clone());
@@ -172,36 +171,6 @@ pub fn accept(listener: &UnixListener) -> Option<Request> {
 pub fn remove_socket() {
     if let Some(p) = socket_path() {
         _ = std::fs::remove_file(p);
-    }
-}
-
-// ── recent projects ────────────────────────────────────────────────────────────
-
-fn recent_path() -> Option<PathBuf> {
-    if std::env::var_os("KIT_SETTINGS").is_some() {
-        return None; // test runs leave the real list alone
-    }
-    Some(support_dir()?.join("recent-projects.json"))
-}
-
-pub fn recent_roots() -> Vec<PathBuf> {
-    recent_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
-}
-
-pub fn remember_root(root: &Path) {
-    let Some(path) = recent_path() else { return };
-    let mut roots = recent_roots();
-    roots.retain(|r| r != root);
-    roots.insert(0, root.to_path_buf());
-    roots.truncate(20);
-    if let Some(dir) = path.parent() {
-        _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(json) = serde_json::to_string_pretty(&roots) {
-        _ = std::fs::write(path, json);
     }
 }
 

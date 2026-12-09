@@ -6,17 +6,20 @@ use crate::*;
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState, Point, RopeExt};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{PopupMenuItem, ShowContextMenu};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
-use gpui_kit::component::tree::{TreeItem, TreeState, tree};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tree::{TreeItem, TreeState};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme, Disableable as _, IconName, InteractiveElementExt as _, Selectable as _, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
-use kit_index::{Conf, DeclId, FileId, Index, Target, UsageKind};
+use kit_index::{Conf, DeclId, FileId, Index, Target, Usage, UsageKind};
 mod annotations;
 mod bottom;
 mod diff_nav;
 mod diff_notes;
+mod file_views;
+mod file_selection;
 mod appearance;
 mod git_settings;
 mod git_view;
@@ -33,7 +36,7 @@ use workspace_drag::{RowDrag, Surface};
 use crate::icons;
 use crate::settings::{ColorMode, FolderRule, RepoSort, Settings};
 use settings_view::SettingsPage;
-use tabs::Tab;
+use tabs::{OpenTab, TabKind};
 use indexes::{FileRef, IndexId, WORKSPACE};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -73,10 +76,16 @@ pub struct KitApp {
     focus_handle: FocusHandle,
     indexes: indexes::Indexes,
     index_time: Duration,
-    tabs: Vec<Tab>,
+    tabs: Vec<OpenTab>,
+    tab_clock: u64,
     active: Option<usize>,
     tab_scroll: ScrollHandle,
     tree_state: Entity<TreeState>,
+    _tree_changes: Subscription,
+    file_selection: Option<file_selection::FileSelection>,
+    file_view: file_views::FileView,
+    file_view_empty: bool,
+    changed_files: file_views::ChangedFiles,
     sections: Vec<sidebar_sections::Section>,
     section_scroll: ScrollHandle,
     commit_dates: HashMap<PathBuf, i64>,
@@ -103,7 +112,7 @@ pub struct KitApp {
     sidebar_open: bool,
     sidebar_split: Entity<ResizableState>,
     bottom_split: Entity<ResizableState>,
-    version_control: bool,
+    git_sidebar: bool,
     git: git_view::GitView,
     shortcut_recorder: Option<Subscription>,
     shortcut_notice: Option<&'static str>,
@@ -159,11 +168,13 @@ impl KitApp {
         let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if window.is_window_active() {
                 this.refresh_commit_dates(cx);
+                this.refresh_changed_files(cx);
                 this.on_window_active(cx);
             }
         });
         let appearance_controls = appearance::AppearanceControls::new(window, cx);
         let tree_state = cx.new(|cx| TreeState::new(cx));
+        let tree_changes = cx.observe(&tree_state, |_, _, cx| cx.notify());
         let folder_pattern_input = cx.new(|cx| InputState::new(window, cx).placeholder("**/build"));
         let folder_pattern_events = cx.subscribe_in(&folder_pattern_input, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
             match event {
@@ -196,9 +207,15 @@ impl KitApp {
             indexes,
             index_time: Duration::ZERO,
             tabs: Vec::new(),
+            tab_clock: 0,
             active: None,
             tab_scroll: ScrollHandle::new(),
             tree_state,
+            _tree_changes: tree_changes,
+            file_selection: None,
+            file_view: Default::default(),
+            file_view_empty: true,
+            changed_files: Default::default(),
             sections: Vec::new(),
             section_scroll: ScrollHandle::new(),
             commit_dates: HashMap::new(),
@@ -225,7 +242,7 @@ impl KitApp {
             sidebar_open: true,
             sidebar_split: cx.new(|_| ResizableState::default()),
             bottom_split: cx.new(|_| ResizableState::default()),
-            version_control: std::env::var("KIT_PAGE").as_deref() == Ok("git"),
+            git_sidebar: std::env::var("KIT_PAGE").as_deref() == Ok("git"),
             git: git_view::GitView::default(),
             shortcut_recorder: None,
             shortcut_notice: None,
@@ -255,12 +272,13 @@ impl KitApp {
         };
         this.appearance.sync(&this.settings, window, cx);
         let mut this = this;
-        if this.version_control {
+        this.refresh_changed_files(cx);
+        if this.git_sidebar {
             this.git_refresh(cx);
         }
         // Back in the window (after an agent or a terminal touched the repo): re-read.
         this.git._activation = Some(cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if window.is_window_active() && this.version_control && !this.settings_open {
+            if window.is_window_active() && (this.git_sidebar || this.tabs.iter().any(|t| t.diff().is_some())) && !this.settings_open {
                 this.git_refresh(cx);
             }
         }));
@@ -352,10 +370,8 @@ impl KitApp {
             eprintln!("open_location {loc:?}");
         }
         let Some(ix) = self.ensure_tab(loc.file, window, cx) else { return };
-        // Jumping to code (palette, back / forward) leaves the version-control view.
-        self.version_control = false;
         self.activate_tab(ix, window, cx);
-        self.tabs[ix].editor.update(cx, |st, cx| {
+        self.tabs[ix].code().expect("code tab").editor.update(cx, |st, cx| {
             let text = st.text().clone();
             let offset = text.point_to_offset(Point::new(loc.line as usize, loc.col as usize));
             let pos = text.offset_to_position(offset);
@@ -487,6 +503,17 @@ impl KitApp {
     fn find_usages_of(&mut self, ix: IndexId, d: DeclId, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.indexes.get(ix).cloned() else { return };
         let name = index.decl(d).name.to_string();
+        self.search_usages(ix, index, name, move |index| index.usages(d), cx);
+    }
+
+    fn find_file_usages(&mut self, file: FileRef, cx: &mut Context<Self>) {
+        let Some(index) = self.indexes.get(file.ix).cloned() else { return };
+        let Some(info) = index.files.get(file.id as usize).filter(|f| !f.gone) else { return };
+        let name = info.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.search_usages(file.ix, index, name, move |index| index.file_usages(file.id), cx);
+    }
+
+    fn search_usages(&mut self, ix: IndexId, index: Arc<Index>, name: String, search: impl FnOnce(&Index) -> Vec<Usage> + Send + 'static, cx: &mut Context<Self>) {
         self.bottom.show(bottom::BottomTab::Results);
         self.results = Some(Results {
             title: tf!("Usages of ‘{name}’ — searching…", name = name).into(),
@@ -500,7 +527,7 @@ impl KitApp {
             let (usages, took) = cx
                 .background_spawn(async move {
                     let t = Instant::now();
-                    let u = bg.usages(d);
+                    let u = search(&bg);
                     (u, t.elapsed())
                 })
                 .await;
@@ -556,11 +583,11 @@ impl KitApp {
     }
 
     fn close_panel(&mut self, _: &ClosePanel, window: &mut Window, cx: &mut Context<Self>) {
-        if self.note_popover.is_some() {
+        if self.active_tab().is_some() && self.note_popover.is_some() {
             self.close_note_popover(window, cx);
             return;
         }
-        if self.version_control && self.close_diff_note(window, cx) {
+        if self.active_diff().is_some() && self.close_diff_note(window, cx) {
             return;
         }
         if self.close_review_picker(cx) {
@@ -713,13 +740,22 @@ impl KitApp {
     }
 
     fn refresh_visible_tree(&mut self, cx: &mut Context<Self>) {
-        let items = crate::tree::visible_items(&self.tree_items, self.settings.folder_rules(&self.project));
+        let items = self.file_view_items(crate::tree::visible_items(&self.tree_items, self.settings.folder_rules(&self.project)));
+        self.file_view_empty = items.is_empty();
+        if self.file_view == file_views::FileView::Packages {
+            let expanded: std::collections::HashSet<_> = self.sections.iter().map(|s| &s.tree).chain([&self.tree_state]).flat_map(|state| {
+                let state = state.read(cx);
+                (0..).map_while(|i| state.entry(i)).filter(|entry| entry.is_root()).flat_map(|entry| crate::tree::expanded_ids(std::slice::from_ref(entry.item()))).collect::<Vec<_>>()
+            }).collect();
+            crate::tree::keep_expanded(&items, &expanded);
+        }
         let workspace = self.settings.workspace_index(&self.project).map(|i| &self.settings.workspaces[i]);
         let selected = self.sections.iter().map(|section| &section.tree).chain([&self.tree_state])
             .find_map(|tree| tree.read(cx).selected_item().map(|item| item.id.clone()));
         self.sections.clear();
         if let Some(ws) = workspace {
             let mut sections = crate::tree::repository_sections(items, &self.repo_rows, ws);
+            if self.file_view != file_views::FileView::Project { sections.retain(|section| !section.repositories.is_empty()); }
             for section in &mut sections {
                 section.sort_repositories(&self.repo_rows, &self.commit_dates);
             }
@@ -733,27 +769,45 @@ impl KitApp {
                 if let Some(ix) = state.read(cx).index_of(&id) { state.update(cx, |t,cx| t.set_selected_index(Some(ix), cx)); }
             }
         }
+        self.reconcile_file_selection(cx);
     }
 
     fn render_file_tree(&self, state: &Entity<TreeState>, grouped: bool, sort: RepoSort, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use gpui_kit::component::menu::ContextMenuExt as _;
         let view = cx.entity();
         let menu_view = view.downgrade();
         let folder_rows = self.tree_icons.clone();
         let repo_rows = self.repo_rows.clone();
         let tree_icons = self.tree_icons.clone();
         let tree_files = self.tree_files.clone();
-        let tree = tree(state, move |ix, entry, _selected, _window, cx| {
+        let root = self.index().map(|index| index.root.clone());
+        let statuses = self.changed_files.statuses.clone();
+        let project_view = self.file_view == file_views::FileView::Project;
+        let scroll = state.read(cx).scroll_handle().clone();
+        // Workspace sections are full-height trees inside one shared scroll area.
+        // Standalone projects keep the virtual list's own scrollbar and bounce.
+        let sectioned = !self.sections.is_empty();
+        let list_style = sidebar_sections::file_list_style(sectioned);
+        let menu_focus: Rc<RefCell<Option<FocusHandle>>> = Rc::default();
+        let row_menu_focus = menu_focus.clone();
+        let multi_selection = self.file_selection.clone();
+        let clicked_tree = state.downgrade();
+        let tree = gpui_kit::base::Tree::new(state).item(move |ix, entry, entry_state, _window, cx| {
             let item = entry.item();
+            let test_folder = crate::tree::in_test_folder(&item.id);
             let file = tree_files.get(&item.id).copied();
+            let file_path = file.and_then(|_| root.as_ref().map(|r| r.join(item.id.as_ref())));
+            let status = file_path.as_ref().and_then(|path| statuses.get(path).copied());
             let repo = repo_rows.get(&item.id);
             let icon = if repo.is_some() {
                 gpui_kit::component::Icon::new(IconName::Folder).small().into_any_element()
             } else {
-                icons::icon(tree_icons.get(&item.id).copied().unwrap_or("folder"), cx)
+                icons::icon(tree_icons.get(&item.id).copied().unwrap_or(if item.id.starts_with("package:") { "package" } else { "folder" }), cx)
             };
-            let row = repo.cloned().map(WorkspaceRow::Repo);
+            let row = repo.filter(|_| project_view).cloned().map(WorkspaceRow::Repo);
             let view = view.clone();
-            ListItem::new(ix)
+            let selected = multi_selection.as_ref().map_or(entry_state.is_selected(), |selection| selection.ids.contains(&item.id));
+            let selection = ListItem::new(ix)
                 .when_some(row, |el, row| {
                     let drag = RowDrag::new(view.downgrade(), Surface::Sidebar, row, item.label.clone());
                     let el = drag.source(el);
@@ -761,44 +815,113 @@ impl KitApp {
                 })
                 .w_full()
                 .rounded(cx.theme().radius)
+                .selected(selected)
+                .secondary_selected(entry_state.is_right_clicked())
+                .disabled(entry.is_disabled())
                 .h(sidebar_sections::ROW_HEIGHT)
-                .px_2()
-                .pl(px(14.) * entry.depth() + px(8.))
+                .pr(px(4.))
+                .pl(px(14.) * entry.depth() + px(4.))
                 .child(h_flex().gap_2().overflow_hidden()
-                    .child(icon).child(div().truncate().child(item.label.clone())))
-                .on_click(move |_, window, cx| {
-                    let Some(file) = file else { return };
-                    view.update(cx, |this, cx| this.jump(Loc { file: FileRef::workspace(file), line: 0, col: 0 }, window, cx));
+                    .child(icon).child(div().truncate()
+                        .when_some(status, |label, status| label.text_color(git_view::status_color(status, cx)))
+                        .child(item.label.clone())));
+            // The test tint spans the entire row. Selection, hover and the context-menu
+            // outline are independent, rounded highlights inset on both sides.
+            let click_id = item.id.clone();
+            let clicked_tree = clicked_tree.clone();
+            let mut row = div().id(("file-tree-row", ix)).w_full().h(sidebar_sections::ROW_HEIGHT).px(px(4.))
+                .when(test_folder, |row| row.bg(cx.theme().success.opacity(0.14)))
+                .child(selection)
+                .when(!entry.is_disabled(), |row| row.on_click(move |event, window, cx| {
+                    let modifiers = event.modifiers();
+                    if modifiers.platform || modifiers.shift {
+                        if let Some(clicked_tree) = clicked_tree.upgrade() {
+                            view.update(cx, |this, cx| this.extend_file_selection(&click_id, modifiers.shift, modifiers.platform, &clicked_tree, window, cx));
+                        }
+                        // A modifier-click selects only: it must neither open a file nor
+                        // let the underlying single-selection tree toggle a folder.
+                        cx.stop_propagation();
+                    } else {
+                        view.update(cx, |this, cx| {
+                            this.clear_file_selection(cx);
+                            if let Some(file) = file {
+                                this.jump(Loc { file: FileRef::workspace(file), line: 0, col: 0 }, window, cx);
+                            }
+                        });
+                    }
+                }));
+            if entry_state.is_selected() {
+                let focus = cx.focus_handle();
+                row = row.track_focus(&focus);
+                *row_menu_focus.borrow_mut() = Some(focus);
+            }
+            let id = item.id.clone();
+            let folder_path = root.as_deref().and_then(|root| file_views::folder_path(root, &id));
+            let disabled = entry.is_disabled();
+            let menu_view = menu_view.clone();
+            let folder_rows = folder_rows.clone();
+            row.context_menu(move |menu, window, cx| {
+                if disabled { return menu; }
+                if let (Some(file), Some(path)) = (file, &file_path) {
+                    return file_views::file_context_menu(menu, FileRef::workspace(file), path.clone(), menu_view.clone(), window, cx);
+                }
+                let menu = if let Some(path) = &folder_path { menu.item(file_views::finder_item(path.clone())) } else { menu };
+                let Some(dir) = id.strip_prefix("dir:").filter(|p| !p.is_empty()) else { return menu; };
+                let path = Path::new(dir);
+                let owner = menu_view.clone();
+                let hide = move |label: String, path: &Path| {
+                    let owner = owner.clone();
+                    let rule = FolderRule::Folder(path.to_string_lossy().into_owned());
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        _ = owner.update(cx, |this, cx| this.add_folder_rule(rule.clone(), window, cx));
+                    })
+                };
+                let menu = menu.item(hide(t("Hide").into(), path));
+                let compact_parents: Vec<_> = path.ancestors().skip(1)
+                    .take_while(|p| !p.as_os_str().is_empty() && !folder_rows.contains_key(format!("dir:{}", p.display()).as_str()))
+                    .map(Path::to_owned).collect();
+                if compact_parents.is_empty() { return menu; }
+                menu.submenu(t("Hide parent folder"), window, cx, move |menu, _, _| {
+                    compact_parents.iter().fold(menu, |m, path| m.item(hide(path.to_string_lossy().into_owned(), path)))
                 })
+            }).into_any_element()
         })
-        .context_menu(move |_, entry, menu, window, cx| {
-            let Some(dir) = entry.item().id.strip_prefix("dir:").filter(|p| !p.is_empty()) else { return menu; };
-            let path = Path::new(dir);
-            let owner = menu_view.clone();
-            let hide = move |label: String, path: &Path| {
-                let owner = owner.clone();
-                let rule = FolderRule::Folder(path.to_string_lossy().into_owned());
-                PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                    _ = owner.update(cx, |this, cx| this.add_folder_rule(rule.clone(), window, cx));
-                })
-            };
-            let menu = menu.item(hide(t("Hide").into(), path));
-            let compact_parents: Vec<_> = path.ancestors().skip(1)
-                .take_while(|p| !p.as_os_str().is_empty() && !folder_rows.contains_key(format!("dir:{}", p.display()).as_str()))
-                .map(Path::to_owned).collect();
-            if compact_parents.is_empty() { return menu; }
-            menu.submenu(t("Hide parent folder"), window, cx, move |menu, _, _| {
-                compact_parents.iter().fold(menu, |m, path| m.item(hide(path.to_string_lossy().into_owned(), path)))
+        .list_style(list_style)
+        .relative().size_full();
+        let forwarding = Cell::new(false);
+        let tree = div().id(SharedString::from(format!("file-tree-{}", state.entity_id())))
+            .key_context("KitFileTree")
+            .size_full().relative().text_sm().px_1().text_color(cx.theme().sidebar_foreground)
+            .on_action(cx.listener(Self::copy_selected_file_path))
+            .on_action(cx.listener(Self::find_selected_file_usages))
+            // Preserve Shift+F10 on the tree's selected row without moving keyboard focus.
+            .on_action(move |action: &ShowContextMenu, window, cx| {
+                let focus = menu_focus.borrow().clone();
+                if !forwarding.get() && let Some(focus) = focus.filter(|f| f.is_rendered(window)) {
+                    forwarding.set(true);
+                    focus.dispatch_action(action, window, cx);
+                    forwarding.set(false);
+                } else { cx.propagate(); }
             })
-        })
-        .text_sm()
-        .px_1()
-        .text_color(cx.theme().sidebar_foreground)
-        .h_full();
+            .map(|container| {
+                if sectioned {
+                    container.child(tree)
+                } else {
+                    container.child(gpui_kit::base::ScrollBounce::new("tree-scroll-bounce", &scroll, tree))
+                        .vertical_scrollbar(&scroll)
+                }
+            });
         let state = state.clone();
         // ← on a file or a folded folder folds its parent, as in IntelliJ: select the
         // parent and let the tree's own ← fold it. An open folder the tree folds itself.
-        div().size_full().child(tree).capture_action(move |_: &gpui_kit::base::actions::SelectLeft, _, cx| {
+        use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp, Confirm};
+        div().size_full().child(tree)
+            .capture_action(cx.listener(|this, _: &SelectUp, window, cx| this.prepare_file_tree_keyboard_navigation(window, cx)))
+            .capture_action(cx.listener(|this, _: &SelectDown, window, cx| this.prepare_file_tree_keyboard_navigation(window, cx)))
+            .capture_action(cx.listener(|this, _: &SelectRight, window, cx| this.prepare_file_tree_keyboard_navigation(window, cx)))
+            .capture_action(cx.listener(|this, _: &Confirm, window, cx| this.prepare_file_tree_keyboard_navigation(window, cx)))
+            .capture_action(cx.listener(|this, _: &SelectLeft, window, cx| this.prepare_file_tree_keyboard_navigation(window, cx)))
+            .capture_action(move |_: &SelectLeft, _, cx| {
             state.update(cx, |t, cx| {
                 let Some(ix) = t.selected_index() else { return };
                 let Some(entry) = t.entry(ix) else { return };
@@ -920,7 +1043,14 @@ impl KitApp {
 
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let nav = self.render_nav_buttons(true, window, cx);
-        let contents = if self.version_control { self.render_version_control(cx).into_any_element() } else { self.render_tree(cx).into_any_element() };
+        let contents = if self.git_sidebar { self.render_version_control(cx).into_any_element() } else {
+            let toolbar = self.render_file_toolbar(cx);
+            let tree = self.render_tree(cx);
+            let muted = cx.theme().muted_foreground;
+            v_flex().size_full().child(toolbar)
+                .children(self.file_view_notice().map(|msg| div().px_3().py_2().text_sm().text_color(muted).child(msg)))
+                .child(div().flex_1().min_h_0().child(tree)).into_any_element()
+        };
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -928,7 +1058,8 @@ impl KitApp {
             .overflow_hidden()
             .bg(theme.sidebar)
             .children(crate::backdrop::glass(point(px(0.), px(0.)), window, cx))
-            .child(self.drag_region("sidebar-bar").h(TOOLBAR_H).flex_none().flex().items_center().child(nav))
+            .child(self.drag_region("sidebar-bar").h(TOOLBAR_H).flex_none().flex().items_center()
+                .border_b_1().border_color(theme.border).child(nav))
             .child(div().flex_1().min_h_0().child(contents))
             .child(self.sidebar_footer(cx))
     }
@@ -937,8 +1068,8 @@ impl KitApp {
     /// Main toolbar: the open tabs and the results toggle.
     fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let nav = (!self.sidebar_open).then(|| self.render_nav_buttons(false, window, cx));
-        let tabs = if self.version_control { self.render_diff_tabs(cx) } else { self.render_tabs(cx).map(|t| t.into_any_element()) };
-        let diff_mode = self.version_control.then(|| self.render_diff_mode_toggle(cx));
+        let tabs = self.render_tabs(cx);
+        let diff_mode = self.active_diff().is_some().then(|| self.render_diff_mode_toggle(cx));
         let theme = cx.theme();
         self.drag_region("main-bar")
             .h(TOOLBAR_H)
@@ -1049,11 +1180,15 @@ impl KitApp {
             .zip(self.index())
             .map(|(f, index)| index.files[f.id as usize].path.to_string_lossy().to_string().into());
         if let Some(id) = id {
+            if id.starts_with("dir:") && self.file_view != file_views::FileView::Project {
+                self.set_file_view(file_views::FileView::Project, cx);
+            }
             if let Some(file_id) = file_id {
                 self.reveal_sidebar_item(&file_id, ScrollStrategy::Center, cx);
             }
             self.reveal_sidebar_item(&id, ScrollStrategy::Top, cx);
         } else {
+            self.clear_file_selection(cx);
             for state in self.sections.iter().map(|s| &s.tree).chain([&self.tree_state]) {
                 state.update(cx, |t, cx| t.set_selected_index(None, cx));
             }
@@ -1164,13 +1299,13 @@ impl Render for KitApp {
 
         let toolbar = self.render_toolbar(window, cx);
 
-        let crumbs = if self.version_control { None } else { self.render_breadcrumbs(cx) };
+        let crumbs = self.render_breadcrumbs(cx);
         let toast = self.render_toast(cx);
         let bottom = self.render_bottom_panel(cx);
         let note = self.render_note_popover(cx);
         let selection_button = self.render_selection_button(window, cx);
         let body = match self.active_tab() {
-            _ if self.version_control => self.render_diff_body(cx),
+            _ if self.active_diff().is_some() => self.render_diff_body(cx),
             Some(tab) => {
                 let theme = cx.theme();
                 Editor::new(&tab.editor)
@@ -1243,8 +1378,11 @@ impl Render for KitApp {
             .on_action(cx.listener(Self::close_panel))
             .on_action(cx.listener(Self::toggle_results))
             .on_action(cx.listener(Self::toggle_review))
+            .on_action(cx.listener(Self::jump_to_source))
             .on_action(cx.listener(Self::annotate))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::expand_selected))
+            .on_action(cx.listener(Self::collapse_all))
             .on_action(cx.listener(Self::open_settings))
             // Mouse back / forward buttons (and the swipe some mice send instead), caught
             // before the editor sees the click.

@@ -123,7 +123,7 @@ impl KitApp {
     /// gutter back.
     pub(super) fn sync_note_marks(&self, cx: &mut App) {
         let color = cx.theme().warning.opacity(0.28);
-        for tab in &self.tabs {
+        for tab in self.tabs.iter().filter_map(OpenTab::code) {
             let Some(key) = self.note_key(tab.file) else { continue };
             let spans: Vec<Span> = self.review.in_file(&key).map(|n| n.span).collect();
             let src = tab.editor.read(cx).text().to_string();
@@ -153,7 +153,7 @@ impl KitApp {
 
     /// ⌘⇧A: a new note on the selection, or on the cursor's line.
     pub(super) fn annotate(&mut self, _: &Annotate, window: &mut Window, cx: &mut Context<Self>) {
-        if self.version_control {
+        if self.active_diff().is_some() {
             self.annotate_diff(window, cx);
             return;
         }
@@ -172,7 +172,7 @@ impl KitApp {
     }
 
     fn open_notes(&mut self, file: FileRef, span: Span, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.iter().find(|t| t.file == file) else { return };
+        let Some(tab) = self.tabs.iter().filter_map(OpenTab::code).find(|t| t.file == file) else { return };
         let follow = cx.observe_in(&tab.editor, window, |this: &mut Self, _, window, cx| {
             if this.note_popover.is_some() {
                 // The editor lays its rows out after we render: place the popover a frame later.
@@ -224,7 +224,7 @@ impl KitApp {
             match id {
                 Some(id) => self.review.edit(id, &body),
                 None => {
-                    let (Some(key), Some(tab)) = (self.note_key(file), self.tabs.iter().find(|t| t.file == file)) else { return };
+                    let (Some(key), Some(tab)) = (self.note_key(file), self.tabs.iter().filter_map(OpenTab::code).find(|t| t.file == file)) else { return };
                     let source = tab.editor.read(cx).text().to_string();
                     self.review.add(&key, span, &source, &body);
                 }
@@ -283,7 +283,7 @@ impl KitApp {
 
     /// A button under the caret while the editor has a selection: one click to write a note on it.
     pub(super) fn render_selection_button(&self, window: &Window, cx: &mut Context<Self>) -> Option<Deferred> {
-        if self.version_control {
+        if self.active_diff().is_some() {
             return self.render_diff_selection_button(cx);
         }
         if self.note_popover.is_some() || self.selection_button.dragging {
@@ -338,14 +338,13 @@ impl KitApp {
     fn show_note(&mut self, path: PathBuf, start: u32, old: bool, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         let key = path.to_string_lossy().to_string();
         let file = self.tree_files.get(&SharedString::from(key.clone())).copied().map(FileRef::workspace);
-        if (self.version_control || file.is_none() || old) && self.show_note_in_diff(&path, start, old, window, cx) {
+        if (self.active_diff().is_some() || file.is_none() || old) && self.show_note_in_diff(&path, start, old, window, cx) {
             return;
         }
         let Some(file) = file else {
             self.flash(tf!("{key} is not in the index (anymore)", key = key), cx);
             return;
         };
-        self.version_control = false;
         self.jump(Loc { file, line: start, col: 0 }, window, cx);
         if open {
             self.open_notes(file, Span::lines(start, start), window, cx);

@@ -453,6 +453,26 @@ mod scoped_tests {
     use super::*;
 
     #[test]
+    fn file_usages_include_all_top_level_declarations() {
+        let root = std::env::temp_dir().join(format!("kit-file-usages-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Api.kt"), "package demo\nclass Api\nclass Other\n").unwrap();
+        std::fs::write(root.join("Client.kt"), "package demo\nval api = Api()\nval other = Other()\n").unwrap();
+        let index = Index::build(&root).unwrap();
+        let api = index.file_by_path(Path::new("Api.kt")).unwrap();
+        let client = index.file_by_path(Path::new("Client.kt")).unwrap();
+        let found = index.file_usages(api);
+        assert!(found.iter().any(|u| u.file == client && u.line == 1 && u.kind != UsageKind::Import));
+        assert!(found.iter().any(|u| u.file == client && u.line == 2 && u.kind != UsageKind::Import));
+        let mut positions: Vec<_> = found.iter().map(|u| (u.file, u.line, u.col)).collect();
+        positions.sort_unstable();
+        positions.dedup();
+        assert_eq!(positions.len(), found.len());
+        _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_rebuild_keeps_file_ids_and_sees_new_and_deleted_files() {
         let root = std::env::temp_dir().join(format!("kit-rebuild-{}", std::process::id()));
         _ = std::fs::remove_dir_all(&root);

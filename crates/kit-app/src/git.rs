@@ -5,6 +5,7 @@
 //!
 //! Every function blocks; call them on the background executor.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -262,6 +263,37 @@ pub fn text(dir: &Path, change: &Change, against: &Against) -> Option<String> {
 /// `HEAD`, or the empty tree before the first commit.
 fn head_or_empty(dir: &Path) -> String {
     if rev(dir, "HEAD").is_some() { "HEAD".to_string() } else { EMPTY_TREE.to_string() }
+}
+
+/// Local file statuses for the code tree, staged or not, relative to HEAD. Unlike
+/// the diff list, the tree needs individual untracked files rather than folders.
+pub fn file_statuses(dir: &Path) -> Result<HashMap<PathBuf, Status>, String> {
+    let out = run(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--renames"])?;
+    Ok(parse_file_statuses(dir, &out))
+}
+
+fn parse_file_statuses(dir: &Path, out: &str) -> HashMap<PathBuf, Status> {
+    let mut statuses = HashMap::new();
+    let mut entries = out.split_terminator('\0');
+    while let Some(entry) = entries.next() {
+        let Some(code) = entry.get(..2) else { continue };
+        let Some(path) = entry.get(3..) else { continue };
+        // With -z, rename and copy records list the destination first, then the
+        // original path in its own NUL-terminated field.
+        if code.contains(['R', 'C']) { entries.next(); }
+        let status = match code {
+            "??" => Status::Untracked,
+            "!!" => continue,
+            "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU" => Status::Conflicted,
+            // The tree only shows files that exist in the working copy.
+            _ if code.contains('D') => continue,
+            _ if code.contains('R') => Status::Renamed,
+            _ if code.contains(['A', 'C']) => Status::Added,
+            _ => Status::Modified,
+        };
+        statuses.insert(dir.join(path), status);
+    }
+    statuses
 }
 
 /// Lines of a text file up to 1 MB; `None` for larger or binary files.
@@ -575,11 +607,37 @@ mod tests {
         assert_eq!((c.files[0].added, c.files[0].removed), (Some(2), Some(1)));
         assert_eq!(paths(&c.unversioned), [("New.kt".into(), Status::Untracked), ("build/".into(), Status::Untracked)]);
 
+        // The code view's changed-file filter uses individual paths, not collapsed
+        // untracked folders, ignores deleted files and never mixes two checkouts.
+        let status = file_statuses(&wt_path).unwrap();
+        let expected = [("A.kt", Status::Modified), ("B.kt", Status::Added), ("New.kt", Status::Untracked), ("build/a/1.txt", Status::Untracked)]
+            .into_iter().map(|(p, s)| (wt_path.join(p), s)).collect();
+        assert_eq!(status, expected);
+        assert!(file_statuses(&repo).unwrap().is_empty());
+        // A staged edit and an unstaged reversal still count as a changed file.
+        sh(&wt_path, &["add", "A.kt"]);
+        std::fs::write(wt_path.join("A.kt"), "class A\n").unwrap();
+        assert_eq!(file_statuses(&wt_path).unwrap().get(&wt_path.join("A.kt")), Some(&Status::Modified));
+        // Editing a staged new file does not turn it blue.
+        std::fs::write(wt_path.join("B.kt"), "class B2\n").unwrap();
+        assert_eq!(file_statuses(&wt_path).unwrap().get(&wt_path.join("B.kt")), Some(&Status::Added));
+
         let wt = &wts[1].path;
         assert!(patch(wt, &c.files[1], &c.against).unwrap().contains("+class B"));
         assert!(patch(wt, &c.unversioned[0], &c.against).unwrap().contains("+class N"));
         assert!(patch(wt, &c.unversioned[1], &c.against).is_err());
         _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn code_tree_statuses_have_the_rename_destination_and_keep_conflicts() {
+        let root = Path::new("/repo");
+        let statuses = parse_file_statuses(root, "RM new name.kt\0old name.kt\0UU conflict.kt\0AM staged.kt\0 D deleted.kt\0?? src/new\nfile.kt\0!! ignored.kt\0");
+        let expected = [
+            ("new name.kt", Status::Renamed), ("conflict.kt", Status::Conflicted),
+            ("staged.kt", Status::Added), ("src/new\nfile.kt", Status::Untracked),
+        ].into_iter().map(|(p, s)| (root.join(p), s)).collect();
+        assert_eq!(statuses, expected);
     }
 
     #[test]

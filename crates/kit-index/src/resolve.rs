@@ -754,6 +754,19 @@ impl Index {
         out.sort_by(|a, b| (a.kind, &self.files[a.file as usize].path, a.line).cmp(&(b.kind, &self.files[b.file as usize].path, b.line)));
         out
     }
+
+    /// Usages of a source file's top-level declarations (a class, functions, etc.).
+    /// Keep the strongest result if two declarations lead to the same location.
+    pub fn file_usages(&self, file: FileId) -> Vec<Usage> {
+        let mut out: Vec<_> = self.decls_of(file)
+            .filter(|&d| self.decl(d).container.is_none())
+            .flat_map(|d| self.usages(d))
+            .collect();
+        out.sort_by_key(|u| (u.file, u.line, u.col, u.kind));
+        out.dedup_by_key(|u| (u.file, u.line, u.col));
+        out.sort_by(|a, b| (a.kind, &self.files[a.file as usize].path, a.line, a.col).cmp(&(b.kind, &self.files[b.file as usize].path, b.line, b.col)));
+        out
+    }
 }
 
 struct Binding<'t> {

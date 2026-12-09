@@ -5,10 +5,10 @@ use crate::{icons, settings::{FolderRule, RepoSort, Workspace}};
 use crate::workspace_order::WorkspaceRow;
 use globset::{GlobBuilder, GlobMatcher};
 use std::path::{Path, PathBuf};
-use gpui_kit::SharedString;
-use gpui_kit::component::tree::TreeItem;
+use gpui_kit::{Context, ScrollStrategy, SharedString};
+use gpui_kit::component::tree::{TreeItem, TreeState};
 use kit_index::{FileId, Index};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default)]
 struct Dir {
@@ -35,6 +35,17 @@ fn source_root(path: &str) -> Option<&'static str> {
         return None;
     }
     Some(if lang == "resources" { "resourcesRoot" } else if set == "main" { "sourceRoot" } else { "testRoot" })
+}
+
+/// The row represents a test folder or something inside it. Use the full path,
+/// including folders compacted into a single row and files in the Packages view.
+pub fn in_test_folder(id: &str) -> bool {
+    if id.starts_with("package:") { return false; }
+    let folder = match id.strip_prefix("dir:") {
+        Some(dir) => Path::new(dir),
+        None => Path::new(id).parent().unwrap_or(Path::new("")),
+    };
+    folder.iter().any(|part| matches!(part.to_str(), Some("test" | "tests" | "testFixtures" | "integrationTest" | "integrationTests" | "androidTest" | "__tests__")))
 }
 
 pub fn build(index: &Index, members: &[PathBuf]) -> Tree {
@@ -215,6 +226,40 @@ pub fn keep_expanded(items: &[TreeItem], ids: &std::collections::HashSet<SharedS
     }
 }
 
+/// Change the expansion of selected subtrees (or the entire tree when targets is None).
+/// Consume each clone rather than cloning a subtree again for each folder.
+fn set_expansion(mut item: TreeItem, targets: Option<&HashSet<SharedString>>, expanded: bool) -> TreeItem {
+    let targets = targets.filter(|ids| !ids.contains(&item.id));
+    if !item.is_folder() { return item; }
+    item.children = item.children.into_iter().map(|child| set_expansion(child, targets, expanded)).collect();
+    if targets.is_none() { item.expanded(expanded) } else { item }
+}
+
+fn tree_roots(state: &TreeState) -> impl Iterator<Item = TreeItem> + '_ {
+    (0..).map_while(|ix| state.entry(ix)).filter(|entry| entry.is_root()).map(|entry| entry.item().clone())
+}
+
+pub fn expand_selected(state: &mut TreeState, ids: &HashSet<SharedString>, cx: &mut Context<TreeState>) {
+    if !(0..).map_while(|ix| state.entry(ix)).any(|entry| entry.is_folder() && ids.contains(&entry.item().id)) { return; }
+    let primary = state.selected_item().map(|item| item.id.clone());
+    let items: Vec<_> = tree_roots(state).map(|item| set_expansion(item, Some(ids), true)).collect();
+    state.set_items(items, cx);
+    state.set_selected_index(primary.and_then(|id| state.index_of(&id)), cx);
+}
+
+pub fn collapse_all(state: &mut TreeState, cx: &mut Context<TreeState>) {
+    // Keep the selected root visible even if the selected file or folder becomes hidden.
+    let selected_root = state.selected_index().and_then(|ix| {
+        (0..=ix).rev().filter_map(|ix| state.entry(ix)).find(|entry| entry.is_root())
+            .map(|entry| entry.item().id.clone())
+    });
+    let items: Vec<_> = tree_roots(state).map(|item| set_expansion(item, None, false)).collect();
+    state.set_items(items, cx);
+    let selected = selected_root.and_then(|id| state.index_of(&id));
+    state.set_selected_index(selected, cx);
+    if let Some(ix) = selected { state.scroll_to_item(ix, ScrollStrategy::Nearest); }
+}
+
 pub fn visible_items(all: &[TreeItem], rules: &[FolderRule]) -> Vec<TreeItem> {
     let mut items = all.to_vec();
     if rules.is_empty() {
@@ -242,11 +287,112 @@ pub fn visible_items(all: &[TreeItem], rules: &[FolderRule]) -> Vec<TreeItem> {
     items
 }
 
+/// Retain matching files and precisely the folders needed to reach them.
+pub fn matching_files(items: Vec<TreeItem>, matches: &impl Fn(&SharedString) -> bool) -> Vec<TreeItem> {
+    items.into_iter().filter_map(|mut item| {
+        if item.id.starts_with("dir:") {
+            item.children = matching_files(item.children, matches);
+            (!item.children.is_empty()).then_some(item)
+        } else {
+            matches(&item.id).then_some(item)
+        }
+    }).collect()
+}
+
+/// Flat, dotted JVM packages (from the declaration, not the folder name) and
+/// containing directories for other languages. Keep the outer repository rows.
+pub fn package_items(items: Vec<TreeItem>, index: &Index, files: &HashMap<SharedString, FileId>, repos: &HashMap<SharedString, PathBuf>) -> Vec<TreeItem> {
+    fn collect(items: Vec<TreeItem>, scope: &str, index: &Index, files: &HashMap<SharedString, FileId>, groups: &mut BTreeMap<String, Vec<TreeItem>>) {
+        for item in items {
+            if let Some(file) = files.get(&item.id) {
+                let f = &index.files[*file as usize];
+                let label = if f.lang.is_jvm() && !f.package.is_empty() {
+                    f.package.to_string()
+                } else if f.lang.is_jvm() {
+                    crate::t("Default package").to_string()
+                } else {
+                    let relative = f.path.strip_prefix(scope).unwrap_or(&f.path);
+                    relative.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| crate::t("Project root").to_string(), |p| p.to_string_lossy().replace('/', "."))
+                };
+                groups.entry(label).or_default().push(item);
+            } else {
+                collect(item.children, scope, index, files, groups);
+            }
+        }
+    }
+    let group = |items, scope: &str| {
+        let mut groups = BTreeMap::new();
+        collect(items, scope, index, files, &mut groups);
+        groups.into_iter().map(|(name, mut files)| {
+            files.sort_by(|a, b| a.label.cmp(&b.label).then(a.id.cmp(&b.id)));
+            // Classes with the same name can exist in different source sets or modules.
+            let mut counts = HashMap::new();
+            for file in &files { *counts.entry(file.label.clone()).or_insert(0u32) += 1; }
+            for file in &mut files {
+                if counts[&file.label] > 1 {
+                    let path = Path::new(file.id.as_ref());
+                    let relative = path.strip_prefix(scope).unwrap_or(path);
+                    file.label = format!("{} — {}", file.label, relative.display()).into();
+                }
+            }
+            TreeItem::new(format!("package:{scope}/{name}"), name).children(files)
+        }).collect::<Vec<_>>()
+    };
+    let (repositories, loose): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| repos.contains_key(&item.id));
+    let mut out = group(loose, "");
+    for mut repo in repositories {
+        let scope = repo.id.strip_prefix("dir:").unwrap_or_default();
+        repo.children = group(repo.children, scope);
+        if !repo.children.is_empty() { out.push(repo); }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn dir(path: &str) -> TreeItem {
         TreeItem::new(format!("dir:{path}"), path.to_owned()).child(TreeItem::new(format!("{path}/A.kt"), "A.kt"))
+    }
+
+    #[test]
+    fn expand_selected_is_recursive_and_leaves_other_branches_unchanged() {
+        let selected = TreeItem::new("selected", "Selected").child(dir("selected/deep"));
+        let sibling = dir("sibling");
+        let root = TreeItem::new("root", "Root").children([selected.clone(), sibling.clone()]).expanded(true);
+
+        let result = set_expansion(root, Some(&HashSet::from([selected.id.clone()])), true);
+        assert!(result.is_expanded());
+        assert!(selected.is_expanded());
+        assert!(selected.children[0].is_expanded());
+        assert!(!selected.children[0].children[0].is_expanded());
+        assert!(!sibling.is_expanded());
+    }
+
+    #[test]
+    fn expand_multiple_selected_subtrees_leaves_unselected_siblings_closed() {
+        let a = TreeItem::new("a", "A").child(dir("a/deep"));
+        let b = TreeItem::new("b", "B").child(dir("b/deep"));
+        let untouched = dir("untouched");
+        let root = TreeItem::new("root", "Root").children([a.clone(), b.clone(), untouched.clone()]).expanded(true);
+        let ids = HashSet::from([a.id.clone(), b.id.clone()]);
+        set_expansion(root, Some(&ids), true);
+        assert!(a.is_expanded() && a.children[0].is_expanded());
+        assert!(b.is_expanded() && b.children[0].is_expanded());
+        assert!(!untouched.is_expanded());
+    }
+
+    #[test]
+    fn collapse_all_also_resets_hidden_descendants() {
+        let deep = dir("deep").expanded(true);
+        let closed = TreeItem::new("closed", "Closed").child(deep.clone());
+        let open = dir("open").expanded(true);
+        let root = TreeItem::new("root", "Root").children([closed, open.clone()]).expanded(true);
+
+        let result = set_expansion(root, None, false);
+        assert!(expanded_ids(&[result]).is_empty());
+        assert!(!deep.is_expanded());
+        assert!(!open.is_expanded());
     }
 
     #[test]
@@ -309,6 +455,36 @@ mod tests {
         assert!(!single.is_match("modules/a/b/cache1"));
         assert!(!single.is_match("modules/api/cache11"));
         assert!(folder_pattern("[broken").is_err());
+    }
+
+    #[test]
+    fn alternate_views_keep_file_ids_and_respect_hidden_folders() {
+        let base = std::env::temp_dir().join(format!("kit-file-views-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&base);
+        for (path, source) in [
+            ("src/main/kotlin/elsewhere/A.kt", "package org.example\nclass A"),
+            ("src/test/kotlin/elsewhere/ATest.kt", "package org.example\nclass ATest"),
+            ("src/hidden/Hidden.kt", "package org.example\nclass Hidden"),
+            ("web/components/A.vue", "<template><div /></template>"),
+        ] {
+            let path = base.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        let index = Index::build(&base).unwrap();
+        let tree = build(&index, &[]);
+        let visible = visible_items(&tree.items, &[FolderRule::Folder("src/hidden".into())]);
+        let packages = package_items(visible.clone(), &index, &tree.files, &HashMap::new());
+        let jvm = packages.iter().find(|p| p.label == "org.example").unwrap();
+        assert_eq!(jvm.children.len(), 2);
+        assert!(jvm.ancestors(&"src/main/kotlin/elsewhere/A.kt".into()).is_some());
+        assert!(packages.iter().any(|p| p.label == "web.components"));
+        let classifier = crate::change_groups::Classifier::new(&Default::default());
+        let tests = matching_files(visible, &|id| classifier.is_test(id));
+        assert_eq!(tests.len(), 1);
+        assert!(tests[0].ancestors(&"src/test/kotlin/elsewhere/ATest.kt".into()).is_some());
+        assert!(tests[0].ancestors(&"src/main/kotlin/elsewhere/A.kt".into()).is_none());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

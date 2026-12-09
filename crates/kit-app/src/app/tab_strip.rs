@@ -5,12 +5,6 @@ use super::*;
 use gpui_kit::component::menu::ContextMenuExt as _;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Strip {
-    Code,
-    Diff,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum CloseScope {
     This,
     Others,
@@ -43,7 +37,6 @@ impl CloseScope {
 /// A tab being dragged to another place in its strip.
 #[derive(Clone)]
 pub(super) struct TabDrag {
-    strip: Strip,
     ix: usize,
     label: SharedString,
 }
@@ -71,22 +64,22 @@ pub(super) fn move_item<T>(items: &mut Vec<T>, active: &mut Option<usize>, from:
 }
 
 impl KitApp {
-    /// The menu and drag-and-drop for tab `ix` of `strip`, of `count` tabs.
-    pub(super) fn tab_behaviour(&self, tab: Stateful<Div>, strip: Strip, ix: usize, count: usize, label: SharedString, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The menu and drag-and-drop for tab `ix` in the shared strip.
+    pub(super) fn tab_behaviour(&self, tab: Stateful<Div>, ix: usize, count: usize, label: SharedString, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let primary = cx.theme().primary;
         let owner = cx.entity().downgrade();
-        tab.on_drag(TabDrag { strip, ix, label }, |drag, _, _, cx| cx.new(|_| drag.clone()))
+        tab.on_drag(TabDrag { ix, label }, |drag, _, _, cx| cx.new(|_| drag.clone()))
             .drag_over::<TabDrag>(move |style, drag, _, _| match drag {
-                d if d.strip != strip || d.ix == ix => style,
+                d if d.ix == ix => style,
                 // The tab lands where this one is: before it coming from the right.
                 d if d.ix > ix => style.border_l_2().border_color(primary),
                 _ => style.border_r_2().border_color(primary),
             })
             .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
-                if drag.strip == strip {
-                    this.move_tab(strip, drag.ix, ix, cx);
-                }
+                move_item(&mut this.tabs, &mut this.active, drag.ix, ix);
+                cx.notify();
             }))
+            .test_support()
             .context_menu(move |mut menu, _, _| {
                 for (scope, label) in CloseScope::MENU {
                     let owner = owner.clone();
@@ -95,27 +88,14 @@ impl KitApp {
                         menu = menu.separator();
                     }
                     menu = menu.item(PopupMenuItem::new(t(label)).disabled(none).on_click(move |_, window, cx| {
-                        _ = owner.update(cx, |this, cx| this.close_tabs(strip, |i| scope.closes(i, ix), window, cx));
+                        _ = owner.update(cx, |this, cx| this.close_tabs(|i| scope.closes(i, ix), window, cx));
                     }));
                 }
                 menu
             })
     }
 
-    fn move_tab(&mut self, strip: Strip, from: usize, to: usize, cx: &mut Context<Self>) {
-        match strip {
-            Strip::Code => move_item(&mut self.tabs, &mut self.active, from, to),
-            Strip::Diff => move_item(&mut self.git.tabs, &mut self.git.active, from, to),
-        }
-        cx.notify();
-    }
 
-    pub(super) fn close_tabs(&mut self, strip: Strip, close: impl Fn(usize) -> bool, window: &mut Window, cx: &mut Context<Self>) {
-        match strip {
-            Strip::Code => self.close_code_tabs(close, window, cx),
-            Strip::Diff => self.close_diff_tabs(close, window, cx),
-        }
-    }
 }
 
 #[cfg(test)]

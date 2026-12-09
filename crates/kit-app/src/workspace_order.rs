@@ -2,7 +2,7 @@
 use crate::settings::Workspace;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,6 +19,29 @@ pub enum Placement {
 }
 
 impl Workspace {
+    /// The selected repositories are authoritative; old group/order entries must not
+    /// leave unchecked repositories behind in the layout editor.
+    pub fn prune_layout(&mut self) {
+        for group in &mut self.groups {
+            group.repos.retain(|repo| self.repos.contains(repo));
+        }
+        self.root_order = self.ordered_roots();
+    }
+
+    pub fn set_repo_selected(&mut self, repo: &Path, selected: bool) {
+        if selected {
+            if !self.repos.iter().any(|p| p == repo) { self.repos.push(repo.to_owned()); }
+        } else {
+            self.repos.retain(|p| p != repo);
+            self.ungroup_repo(repo);
+            self.root_order.retain(|row| !matches!(row, WorkspaceRow::Repo(p) if p == repo));
+        }
+    }
+
+    pub fn ungroup_repo(&mut self, repo: &Path) {
+        for group in &mut self.groups { group.repos.retain(|p| p != repo); }
+    }
+
     /// Fill in older workspaces and newly selected repositories without losing saved positions.
     pub fn ordered_roots(&self) -> Vec<WorkspaceRow> {
         let grouped: BTreeSet<_> = self.groups.iter().flat_map(|g| &g.repos).collect();
@@ -46,7 +69,7 @@ impl Workspace {
         if destination.is_some() && matches!(source, Group(_)) { return false; }
         roots.retain(|r| r != source);
         if let Repo(repo) = source {
-            for group in &mut self.groups { group.repos.retain(|p| p != repo); }
+            self.ungroup_repo(repo);
         }
         let offset = usize::from(placement == Placement::After);
         if let Some(i) = destination {
@@ -71,6 +94,45 @@ mod tests {
     use crate::settings::RepoGroup;
     use Placement::*;
     use WorkspaceRow::*;
+
+    #[test]
+    fn removing_a_repo_from_the_layout_keeps_other_checkouts_of_the_same_name() {
+        let old = PathBuf::from("/platform/marcando-base");
+        let current = PathBuf::from("/erp/marcando-base");
+        let mut ws = Workspace {
+            repos: vec![old.clone(), current.clone()],
+            groups: vec![RepoGroup { name: "Core".into(), repos: vec![old.clone(), current.clone()], ..Default::default() }],
+            root_order: vec![Group("Core".into()), Repo(old.clone())],
+            ..Default::default()
+        };
+        ws.ungroup_repo(&old);
+        assert!(ws.repos.contains(&old));
+        assert_eq!(ws.ordered_roots(), [Group("Core".into()), Repo(old.clone())]);
+        assert!(ws.move_row(&Repo(old.clone()), &Group("Core".into()), Inside));
+        ws.set_repo_selected(&old, false);
+        assert_eq!(ws.repos, [current.clone()]);
+        assert_eq!(ws.groups[0].repos, [current]);
+        assert_eq!(ws.ordered_roots(), [Group("Core".into())]);
+        ws.set_repo_selected(&old, true);
+        assert_eq!(ws.ordered_roots(), [Group("Core".into()), Repo(old)]);
+    }
+
+    #[test]
+    fn editing_a_workspace_discards_stale_group_and_order_entries() {
+        let selected = PathBuf::from("/old-project-folder/repo");
+        let unchecked = PathBuf::from("/unchecked/repo");
+        let mut ws = Workspace {
+            repos: vec![selected.clone()],
+            groups: vec![RepoGroup { name: "Core".into(), repos: vec![unchecked.clone(), selected.clone()], collapsed: true, ..Default::default() }],
+            root_order: vec![Repo(unchecked), Group("Core".into())],
+            ..Default::default()
+        };
+        ws.prune_layout();
+        assert_eq!(ws.repos, [selected.clone()]);
+        assert_eq!(ws.groups[0].repos, [selected]);
+        assert!(ws.groups[0].collapsed);
+        assert_eq!(ws.root_order, [Group("Core".into())]);
+    }
 
     #[test]
     fn old_workspaces_can_mix_groups_and_repos_and_move_between_levels() {

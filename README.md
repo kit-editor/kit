@@ -41,7 +41,7 @@ kit src/main/kotlin/Foo.kt:42               # een bestand op een regel (ook --go
 ```
 
 Er draait één Kit, met een venster per project. Een volgende `kit …` geeft het bestand door aan
-dat venster: aan het project dat het bevat (open vensters eerst, dan recente projecten), anders aan
+dat venster: aan het open project dat het bevat, anders aan een geconfigureerde workspace of aan
 de git-repo van het bestand. Ontwikkelen zonder installeren: `scripts/bundle.sh` en `scripts/kit`.
 
 **T3 Code "Open in".** T3 heeft een vaste lijst editors en toont er een als zijn commando op de PATH
@@ -50,7 +50,7 @@ staat. `install.sh --t3 trae` zet een `trae`-commando dat Kit opent, dus Kit sta
 
 Kies **Instellingen → Projecten → Workspaces → Open bij opstarten** om je workspace vanuit Finder of het Dock te openen. Zonder standaardworkspace vraagt Kit om een map. Vanuit de terminal opent `kit` de huidige map en `kit <pad>` het opgegeven pad.
 
-Elk bestand opent in een tab (max. 10, zoals IntelliJ; de langst niet bekeken tab sluit eerst). Per tab blijven scrollpositie en cursor bewaard. Imports staan standaard ingeklapt (klik op › of `…` om ze te openen).
+Gewone bestanden en Git-diffs openen in dezelfde tabstrip (max. 10 van elk; de langst niet bekeken tab van die soort sluit eerst). Een Git-diff heet `Change: bestandsnaam`. Wisselen tussen Workspace en Versiebeheer verandert alleen de zijbalk, niet het actieve bestand of de open tabs. Per tab blijven scrollpositie en cursor bewaard. Imports staan standaard ingeklapt (klik op › of `…` om ze te openen).
 
 | Toets | Actie |
 |---|---|
@@ -80,7 +80,7 @@ Onder de keuze van worktree kies je waarmee Versiebeheer vergelijkt. Standaard i
 
 Kit is standaard Engelstalig; onder Settings → Appearance → Language kies je Nederlands. Nieuwe tekst in de code is Engels en gaat via `t("…")` of `tf!("…", naam = waarde)`; de Nederlandse vertaling staat in `crates/kit-app/src/i18n.rs`, en een test faalt als er een ontbreekt.
 
-Kit bewaart gebruikersgegevens in `~/Library/Application Support/Kit/`. In `settings.json` staan instellingen en workspaces, in `recent-projects.json` de recente projectmappen, in `recent-files.json` de laatste 200 bestandspaden en in `reviews/` per project de opmerkingen en wat je ervan naar T3 stuurde. ⌘E toont de recente bestanden uit de huidige projectindex.
+Kit bewaart gebruikersgegevens in `~/Library/Application Support/Kit/`. In `settings.json` staan instellingen en workspaces, in `recent-files.json` de laatste 200 bestandspaden en in `reviews/` per project de opmerkingen en wat je ervan naar T3 stuurde. ⌘E toont de recente bestanden uit de huidige projectindex.
 
 Kit start met zijn eigen thema's: Kit Night Drive in donkere modus en Kit Day Drive in lichte modus, elk met een eigen achtergrond (dezelfde weg, 's nachts en overdag). De thema's staan in `crates/kit-app/themes/kit/night-drive.json`, de afbeeldingen ernaast. Onder Instellingen → Weergave kies je een ander thema, of verwijder of vervang je de achtergrond.
 

@@ -22,3 +22,10 @@ mimalloc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSMenu", "NSResponder"] }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

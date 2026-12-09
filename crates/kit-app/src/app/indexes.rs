@@ -51,6 +51,10 @@ impl Slot {
         let Ok(rel) = path.strip_prefix(&self.root) else { return false };
         kit_index::indexable(rel) && (self.members.is_empty() || self.members.iter().any(|m| path.starts_with(m)))
     }
+
+    fn contains(&self, path: &Path) -> bool {
+        path.starts_with(&self.root) && (self.members.is_empty() || self.members.iter().any(|m| path.starts_with(m)))
+    }
 }
 
 pub(super) struct Indexes {
@@ -106,14 +110,24 @@ impl Indexes {
     }
 }
 
-/// A watcher that sends the source files changed under what it watches.
+/// Index updates, commits and branch switches can change file colours even when no
+/// source file was written. Do not treat Git's metadata as source files.
+fn git_status_event(path: &Path) -> bool {
+    if path.file_name().is_some_and(|n| n == ".gitignore") { return true; }
+    let Some(git_dir) = path.ancestors().find(|p| p.file_name().is_some_and(|n| n == ".git")) else { return false; };
+    let Ok(rel) = path.strip_prefix(git_dir) else { return false; };
+    matches!(rel.to_str(), Some("index" | "HEAD" | "packed-refs" | "info/exclude"))
+        || rel.starts_with("refs/heads")
+}
+
+/// A watcher that sends source changes and Git status changes under what it watches.
 fn watcher(tx: UnboundedSender<Vec<PathBuf>>) -> notify::Result<notify::RecommendedWatcher> {
     notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else { return };
         if matches!(event.kind, EventKind::Access(_)) {
             return;
         }
-        let paths: Vec<PathBuf> = event.paths.into_iter().filter(|p| kit_index::Lang::from_path(p).is_some()).collect();
+        let paths: Vec<PathBuf> = event.paths.into_iter().filter(|p| kit_index::Lang::from_path(p).is_some() || git_status_event(p)).collect();
         if !paths.is_empty() {
             _ = tx.unbounded_send(paths);
         }
@@ -145,6 +159,9 @@ impl KitApp {
             .filter(|&i| paths.iter().any(|p| self.indexes.slots[i].covers(p)))
             .map(|i| IndexId(i as u16))
             .collect();
+        if hit.contains(&WORKSPACE) || paths.iter().any(|p| self.indexes.slots[0].contains(p) && git_status_event(p)) {
+            self.refresh_changed_files(cx);
+        }
         for ix in hit {
             self.build_index(ix, cx);
         }
@@ -197,16 +214,18 @@ impl KitApp {
             Ok(index) => {
                 let index = Arc::new(index);
                 let previous = slot.index.replace(index.clone());
-                for tab in self.tabs.iter().filter(|t| t.file.ix == ix) {
+                for tab in self.tabs.iter().filter_map(OpenTab::code).filter(|t| t.file.ix == ix) {
                     tab.shared.borrow_mut().index = Some(index.clone());
                 }
                 // A file that was missing may be there now.
-                for tab in self.git.tabs.iter_mut().filter(|t| t.ix == ix) {
+                for tab in self.tabs.iter_mut().filter_map(OpenTab::diff_mut).filter(|t| t.ix == ix) {
                     tab.sources = Default::default();
                 }
                 let files_changed = previous.is_none_or(|p| p.files.len() != index.files.len() || p.files.iter().zip(&index.files).any(|(a, b)| a.gone != b.gone));
                 if ix == WORKSPACE && files_changed {
                     self.rebuild_tree(cx);
+                } else if ix == WORKSPACE && self.file_view == file_views::FileView::Packages {
+                    self.refresh_visible_tree(cx);
                 }
             }
             Err(e) => eprintln!("kit: indexing {} failed: {e}", slot.root.display()),
@@ -226,6 +245,16 @@ impl KitApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn git_metadata_changes_can_refresh_status_without_reindexing_source() {
+        for path in ["repo/.git/index", "repo/.git/HEAD", "repo/.git/refs/heads/main", "repo/.git/packed-refs", "repo/.git/info/exclude", "repo/.gitignore"] {
+            assert!(git_status_event(Path::new(path)), "{path}");
+        }
+        for path in ["repo/.git/index.lock", "repo/.git/logs/HEAD", "repo/.git/objects/ab/cd", "repo/src/A.kt"] {
+            assert!(!git_status_event(Path::new(path)), "{path}");
+        }
+    }
 
     #[::core::prelude::v1::test]
     fn a_file_of_a_worktree_beside_the_repo_is_found_in_the_worktree_index() {
