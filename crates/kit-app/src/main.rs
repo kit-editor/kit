@@ -169,12 +169,7 @@ impl Global for Projects {}
 
 fn main() {
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
-    let mut req = launch::parse_args(std::env::args().skip(1), &cwd);
-    // From a shell without arguments: the working directory. From Finder / the Dock the cwd
-    // is "/": ask for a folder instead of indexing the whole disk.
-    if req.is_empty() && cwd.parent().is_some() {
-        req.target = Some(cwd.canonicalize().unwrap_or(cwd));
-    }
+    let req = launch::startup_request(std::env::args().skip(1), &cwd, launch::dev_mode());
 
     // `kit …` while Kit runs: hand the request over and stop.
     if !req.is_empty() && launch::forward(&req) {

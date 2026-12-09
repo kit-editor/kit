@@ -18,5 +18,4 @@ export KIT_SETTINGS="${KIT_SETTINGS:-$HOME/Library/Application Support/Kit Dev/s
 export KIT_T3="${KIT_T3:-/usr/bin/false}"
 unset KIT_SOCKET
 
-[ "$#" -gt 0 ] || set -- "$PWD"
 exec "$APP/Contents/MacOS/kit-dev" "$@"

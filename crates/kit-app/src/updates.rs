@@ -223,6 +223,29 @@ fn click(cx: &mut App) {
     }
 }
 
+/// A subtle hazard-stripe border across the bottom of the development sidebar.
+pub fn sidebar_dev_stripe(cx: &App) -> Option<impl IntoElement + use<>> {
+    cx.try_global::<Updater>()?.development.then(|| {
+        div().id("sidebar-dev-stripe").w_full().h(px(4.)).flex_none().overflow_hidden().test_support()
+            .child(canvas(|_, _, _| (), |bounds, _, window, _| {
+                window.paint_quad(fill(bounds, rgb(0x0B0B0B)));
+                let band = px(6.);
+                let slope = bounds.size.height;
+                let mut x = bounds.left() - slope;
+                let mut stripes = PathBuilder::fill();
+                while x < bounds.right() {
+                    stripes.move_to(point(x + slope, bounds.top()));
+                    stripes.line_to(point(x + slope + band, bounds.top()));
+                    stripes.line_to(point(x + band, bounds.bottom()));
+                    stripes.line_to(point(x, bounds.bottom()));
+                    stripes.close();
+                    x += band * 2.;
+                }
+                if let Ok(path) = stripes.build() { window.paint_path(path, rgb(0xFFC20A)); }
+            }).size_full())
+    })
+}
+
 /// Immediately left of Settings: a small download button, with a dot for an available
 /// version, a spinner during discovery, a left-to-right download fill, and a restart action when ready.
 pub fn sidebar_button(cx: &App) -> Option<impl IntoElement + use<>> {
@@ -288,14 +311,14 @@ pub fn sidebar_button(cx: &App) -> Option<impl IntoElement + use<>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEMO_CHECK, DEMO_DOWNLOAD_STEP, DEMO_VERIFY, Phase, Updater, init, set_phase, sidebar_button};
+    use super::{DEMO_CHECK, DEMO_DOWNLOAD_STEP, DEMO_VERIFY, Phase, Updater, init, set_phase, sidebar_button, sidebar_dev_stripe};
     use gpui_kit::{AppContext, Context, IntoElement, ParentElement, Render, Role, Styled, TestAppContext, Window, WindowBounds, WindowOptions, div, px, size};
     use gpui_kit::test::TestWindowExt;
 
     struct Footer;
     impl Render for Footer {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().children(sidebar_button(cx))
+            div().size_full().children(sidebar_button(cx)).children(sidebar_dev_stripe(cx))
         }
     }
 
@@ -311,6 +334,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("sidebar-update").is_some());
             assert!(window.try_find("sidebar-dev").is_none());
+            assert!(window.try_find("sidebar-dev-stripe").is_none());
             set_phase(Phase::Available(crate::release::test_release()), cx);
             window.render_frame(cx);
             assert!(window.find("sidebar-update").label().unwrap().contains("1.2.3"));
@@ -370,6 +394,11 @@ mod tests {
             let pill = window.find("sidebar-dev");
             assert_eq!(pill.label(), Some(crate::t("DEV")));
             assert!(pill.bounds().size.width > pill.bounds().size.height);
+            let stripe = window.find("sidebar-dev-stripe").bounds();
+            assert_eq!(stripe.size.height, px(4.));
+            assert!(stripe.left() < window.find("sidebar-code").bounds().left());
+            assert!(stripe.right() > window.find("sidebar-settings").bounds().right());
+            assert!(stripe.top() > window.find("sidebar-settings").bounds().bottom());
             assert!(window.try_find("update-check-spinner").is_none());
 
             window.click("sidebar-dev", cx);
@@ -389,12 +418,14 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("sidebar-settings").is_none());
             assert!(window.try_find("update-check-spinner").is_none());
+            assert!(window.try_find("sidebar-dev-stripe").is_none());
             window.click("toggle-sidebar", cx);
             window.render_frame(cx);
             window.click("sidebar-settings", cx);
             window.render_frame(cx);
             let spinner = window.within("sidebar-update").find("update-check-spinner").bounds();
             assert_eq!(spinner.center(), window.find("sidebar-update").bounds().center());
+            assert_eq!(window.find("sidebar-dev-stripe").bounds(), stripe);
         }).unwrap();
 
         cx.run_until_parked();

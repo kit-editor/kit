@@ -785,6 +785,7 @@ impl KitApp {
         let tree_files = self.tree_files.clone();
         let root = self.index().map(|index| index.root.clone());
         let statuses = self.changed_files.statuses.clone();
+        let checkout_labels = self.changed_files.checkout_labels.clone();
         let project_view = self.file_view == file_views::FileView::Project;
         let scroll = state.read(cx).scroll_handle().clone();
         // Workspace sections are full-height trees inside one shared scroll area.
@@ -802,6 +803,24 @@ impl KitApp {
             let file_path = file.and_then(|_| root.as_ref().map(|r| r.join(item.id.as_ref())));
             let status = file_path.as_ref().and_then(|path| statuses.get(path).copied());
             let repo = repo_rows.get(&item.id);
+            let folder_path = root.as_deref().and_then(|root| file_views::folder_path(root, &item.id));
+            let checkout_label = folder_path.as_ref().and_then(|path| checkout_labels.get(path));
+            let root_tooltip = if entry.is_root() || repo.is_some() || checkout_label.is_some() {
+                folder_path.as_ref().map(|path| {
+                    let branch = checkout_label.or_else(|| checkout_labels.iter()
+                        .filter(|(root, _)| path.starts_with(root))
+                        .max_by_key(|(root, _)| root.components().count()).map(|(_, branch)| branch));
+                    file_views::root_folder_tooltip(&item.label, path, branch.map(String::as_str))
+                })
+            } else { None };
+            let label = if let Some(branch) = checkout_label {
+                h_flex().min_w_0().items_baseline().gap_1()
+                    .child(div().min_w_0().truncate().child(item.label.clone()))
+                    .child(div().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(branch.clone()))
+                    .into_any_element()
+            } else {
+                item.label.clone().into_any_element()
+            };
             let icon = if repo.is_some() {
                 gpui_kit::component::Icon::new(IconName::Folder).small().into_any_element()
             } else {
@@ -827,13 +846,18 @@ impl KitApp {
                 .child(h_flex().gap_2().overflow_hidden()
                     .child(icon).child(div().truncate()
                         .when_some(status, |label, status| label.text_color(git_view::status_color(status, cx)))
-                        .child(item.label.clone())));
+                        .child(label)));
             // The test tint spans the entire row. Selection, hover and the context-menu
             // outline are independent, rounded highlights inset on both sides.
             let click_id = item.id.clone();
             let clicked_tree = clicked_tree.clone();
             let mut row = div().id(("file-tree-row", ix)).w_full().h(sidebar_sections::ROW_HEIGHT).px(px(4.))
                 .when(test_folder, |row| row.bg(cx.theme().success.opacity(0.14)))
+                .when_some(root_tooltip, |row, tip| row.tooltip_show_delay(Duration::from_secs(1))
+                    .tooltip(move |window, cx| {
+                        let tip = tip.clone();
+                        gpui_kit::component::tooltip::Tooltip::element(move |_, cx| tip.content(cx)).build(window, cx)
+                    }))
                 .child(selection)
                 .when(!entry.is_disabled(), |row| row.on_click(move |event, window, cx| {
                     let modifiers = event.modifiers();
@@ -859,11 +883,10 @@ impl KitApp {
                 *row_menu_focus.borrow_mut() = Some(focus);
             }
             let id = item.id.clone();
-            let folder_path = root.as_deref().and_then(|root| file_views::folder_path(root, &id));
             let disabled = entry.is_disabled();
             let menu_view = menu_view.clone();
             let folder_rows = folder_rows.clone();
-            row.context_menu(move |menu, window, cx| {
+            row.test_support().context_menu(move |menu, window, cx| {
                 if disabled { return menu; }
                 if let (Some(file), Some(path)) = (file, &file_path) {
                     return file_views::file_context_menu(menu, FileRef::workspace(file), path.clone(), menu_view.clone(), window, cx);

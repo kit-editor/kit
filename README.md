@@ -47,7 +47,8 @@ of aan de git-repo van het bestand.
 ### Ontwikkelen naast de geïnstalleerde Kit
 
 ```sh
-scripts/dev.sh                              # opent de huidige map
+scripts/dev.sh                              # opent de ingestelde opstartworkspace, of vraagt om een map
+scripts/dev.sh .                            # opent expliciet de huidige map
 scripts/dev.sh ~/projects/marcando-platform  # opent een ander project
 ```
 

@@ -89,7 +89,7 @@ impl KitApp {
     }
 
     pub(super) fn sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        h_flex()
+        let controls = h_flex()
             .flex_none()
             .px_3()
             .py_2()
@@ -123,7 +123,8 @@ impl KitApp {
                     .selected(self.settings_open)
                     .tooltip_with_action(t("Settings"), &OpenSettings, None)
                     .on_click(cx.listener(|this, _, window, cx| this.show_settings(true, window, cx))),
-            )
+            );
+        v_flex().w_full().flex_none().child(controls).children(crate::updates::sidebar_dev_stripe(cx))
     }
 
     pub(super) fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {

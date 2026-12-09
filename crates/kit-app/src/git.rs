@@ -343,6 +343,15 @@ fn head_or_empty(dir: &Path) -> String {
     if rev(dir, "HEAD").is_some() { "HEAD".to_string() } else { EMPTY_TREE.to_string() }
 }
 
+/// The branch of this checkout (including before the first commit), or a short
+/// commit ID if HEAD is detached. Read the checkout itself, not its default branch.
+pub fn checkout_label(dir: &Path) -> Option<String> {
+    if let Ok(head) = run(dir, &["symbolic-ref", "--quiet", "HEAD"]) {
+        return head.trim_end_matches('\n').strip_prefix("refs/heads/").map(str::to_owned);
+    }
+    run(dir, &["rev-parse", "--short", "HEAD"]).ok().map(|head| format!("@ {}", head.trim()))
+}
+
 /// Local file statuses for the code tree, staged or not, relative to HEAD. Unlike
 /// the diff list, the tree needs individual untracked files rather than folders.
 pub fn file_statuses(dir: &Path) -> Result<HashMap<PathBuf, Status>, String> {
@@ -636,6 +645,30 @@ mod tests {
         assert!(list[0].main && !list[1].main);
         assert_eq!(list[0].branch.as_deref(), Some("main"));
         assert_eq!(list[1].label(), "w @ def");
+    }
+
+    #[test]
+    fn checkout_labels_follow_the_actual_branch_even_without_file_changes() {
+        let tmp = std::env::temp_dir().join(format!("kit-git-checkout-label-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert_eq!(checkout_label(&tmp), None);
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        assert_eq!(checkout_label(&repo).as_deref(), Some("main"));
+        sh(&repo, &["commit", "-qm", "first", "--allow-empty"]);
+        sh(&repo, &["switch", "-qc", "feature/next"]);
+        assert_eq!(checkout_label(&repo).as_deref(), Some("feature/next"));
+        assert!(file_statuses(&repo).unwrap().is_empty());
+
+        let wt = tmp.join("checkout");
+        sh(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "main"]);
+        assert_eq!(checkout_label(&wt).as_deref(), Some("main"));
+        sh(&wt, &["switch", "-q", "--detach"]);
+        let hash = run(&wt, &["rev-parse", "--short", "HEAD"]).unwrap();
+        assert_eq!(checkout_label(&wt), Some(format!("@ {}", hash.trim())));
+        assert_eq!(checkout_label(&repo).as_deref(), Some("feature/next"));
+        _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

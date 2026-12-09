@@ -88,6 +88,17 @@ pub fn parse_args(args: impl IntoIterator<Item = String>, cwd: &Path) -> Request
     req
 }
 
+/// An argument-less development launch should behave like opening the app from
+/// the Dock: leave the request empty so the configured startup workspace wins.
+/// The installed terminal command still defaults to its working directory.
+pub fn startup_request(args: impl IntoIterator<Item = String>, cwd: &Path, development: bool) -> Request {
+    let mut req = parse_args(args, cwd);
+    if !development && req.is_empty() && cwd.parent().is_some() {
+        req.target = Some(cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned()));
+    }
+    req
+}
+
 /// The folder Kit indexes for `req`, given the projects in open windows: the deepest
 /// of those holding the target, else the target's git repository, else the target folder itself.
 pub fn resolve_root(req: &Request, known: &[PathBuf]) -> Option<PathBuf> {
@@ -256,5 +267,15 @@ mod tests {
         std::fs::create_dir_all(tmp.join(".git")).unwrap();
         assert_eq!(resolve_root(&r, &[]), Some(tmp.clone()));
         _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn argumentless_dev_launch_leaves_room_for_the_startup_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().canonicalize().unwrap();
+        assert!(startup_request([], &cwd, true).is_empty());
+        assert_eq!(startup_request([], &cwd, false).target, Some(cwd.clone()));
+        assert!(startup_request([], Path::new("/"), false).is_empty());
+        assert_eq!(startup_request([".".to_owned()], &cwd, true).target, Some(cwd));
     }
 }

@@ -2,6 +2,7 @@
 use super::*;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Icon;
+use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use crate::git::Status;
 
@@ -30,6 +31,7 @@ impl FileView {
 #[derive(Default)]
 pub(super) struct ChangedFiles {
     pub(super) statuses: Rc<HashMap<PathBuf, Status>>,
+    pub(super) checkout_labels: Rc<HashMap<PathBuf, String>>,
     loading: bool,
     error: Option<String>,
     _refresh: Option<Task<()>>,
@@ -80,6 +82,36 @@ impl CopyPathKind {
 pub(super) fn folder_path(root: &Path, id: &str) -> Option<PathBuf> {
     let dir = id.strip_prefix("dir:")?;
     Some(root.join(dir))
+}
+
+#[derive(Clone)]
+pub(super) struct RootFolderTooltip {
+    name: SharedString,
+    path: SharedString,
+    branch: SharedString,
+}
+
+pub(super) fn root_folder_tooltip(name: &str, path: &Path, branch: Option<&str>) -> RootFolderTooltip {
+    RootFolderTooltip { name: name.into(), path: path.to_string_lossy().into_owned().into(), branch: branch.unwrap_or(t("None")).into() }
+}
+
+impl RootFolderTooltip {
+    pub(super) fn content(&self, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let foreground = theme.popover_foreground;
+        v_flex().id("root-folder-tooltip").max_w(px(640.)).gap_1p5().px_1().py_1().test_support()
+            .child(Label::new(self.name.clone()).id("root-tooltip-name").text_sm()
+                .font_weight(FontWeight::SEMIBOLD).text_color(foreground).whitespace_normal())
+            .child(h_flex().gap_2().items_start()
+                .child(Icon::new(Lucide::Folder).size(px(14.)).text_color(muted))
+                .child(Label::new(self.path.clone()).id("root-tooltip-path").min_w_0().text_xs()
+                    .text_color(muted).whitespace_normal().line_height(relative(1.3))))
+            .child(h_flex().gap_2().items_center()
+                .child(Icon::new(Lucide::GitBranch).size(px(14.)).text_color(theme.primary))
+                .child(Label::new(self.branch.clone()).id("root-tooltip-branch").min_w_0().text_xs()
+                    .text_color(foreground).whitespace_normal().line_height(relative(1.3))))
+    }
 }
 
 pub(super) fn finder_item(path: PathBuf) -> PopupMenuItem {
@@ -210,21 +242,26 @@ impl KitApp {
         self.changed_files.loading = true;
         self.changed_files.error = None;
         self.changed_files._refresh = Some(cx.spawn(async move |this, cx| {
-            let (statuses, error) = cx.background_spawn(async move {
+            let (statuses, checkout_labels, error) = cx.background_spawn(async move {
                 let mut statuses = HashMap::new();
+                let mut checkout_labels = HashMap::new();
                 let mut errors = Vec::new();
                 for repo in repos {
                     let repo = repo.canonicalize().unwrap_or(repo);
+                    if let Some(label) = crate::git::checkout_label(&repo) {
+                        checkout_labels.insert(repo.clone(), label);
+                    }
                     match crate::git::file_statuses(&repo) {
                         Ok(files) => statuses.extend(files),
                         Err(error) => errors.push(format!("{}: {error}", repo.display())),
                     }
                 }
-                (statuses, (!errors.is_empty()).then(|| errors.join("\n")))
+                (statuses, checkout_labels, (!errors.is_empty()).then(|| errors.join("\n")))
             }).await;
             _ = this.update(cx, |this, cx| {
                 let changed = *this.changed_files.statuses != statuses;
                 this.changed_files.statuses = Rc::new(statuses);
+                this.changed_files.checkout_labels = Rc::new(checkout_labels);
                 this.changed_files.error = error;
                 this.changed_files.loading = false;
                 if this.file_view == FileView::Changed && changed {
@@ -273,7 +310,10 @@ impl KitApp {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{CopyPathKind, KitApp, folder_path, root_folder_tooltip};
+    use gpui_kit::{AppContext, WindowBounds, WindowOptions, px, size};
+    use gpui_kit::test::TestWindowExt;
+    use std::{path::Path, time::Duration};
 
     #[::core::prelude::v1::test]
     fn finder_resolves_real_folder_rows_to_their_absolute_path() {
@@ -289,5 +329,59 @@ mod tests {
         let path = Path::new("/repo with spaces/src/AppSettingsService.kt");
         assert_eq!(CopyPathKind::Absolute.value(path), "/repo with spaces/src/AppSettingsService.kt");
         assert_eq!(CopyPathKind::FileName.value(path), "AppSettingsService.kt");
+    }
+
+    #[::core::prelude::v1::test]
+    fn root_folder_tooltip_contains_untruncated_name_path_and_branch() {
+        let path = Path::new("/workspace/very-long-repository-name");
+        let tooltip = root_folder_tooltip("very-long-repository-name", path, Some("feature/a-long-branch-name"));
+        assert_eq!(tooltip.name.as_str(), "very-long-repository-name");
+        assert_eq!(tooltip.path.as_str(), path.to_str().unwrap());
+        assert_eq!(tooltip.branch.as_str(), "feature/a-long-branch-name");
+    }
+
+    #[gpui_kit::test]
+    fn root_folder_tooltip_appears_only_after_a_long_hover(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("very-long-root-folder-name")).unwrap();
+        std::fs::write(root.join("very-long-root-folder-name/App.kt"), "class App\n").unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q", "-b", "feature/tooltip"]).current_dir(&root).status().unwrap().success());
+        let project = crate::project::Project::folder(root.clone());
+        let (window, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::themes::Catalog::reload(cx);
+            crate::bind_keys(cx);
+            cx.set_global(crate::Projects::default());
+            gpui_kit::open_window(WindowOptions { window_bounds: Some(WindowBounds::centered(None, size(px(1000.), px(650.)), cx)), ..Default::default() }, cx,
+                |window, cx| cx.new(|cx| {
+                    let mut app = KitApp::new(project, window, cx);
+                    app.indexes.stop_watching();
+                    app
+                })).unwrap()
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(view.read(cx).changed_files.checkout_labels.get(&root).map(String::as_str), Some("feature/tooltip"));
+            window.render_frame(cx);
+            window.hover(("file-tree-row", 0usize), cx);
+            assert!(window.try_find("root-folder-tooltip").is_none());
+        }).unwrap();
+        cx.run_until_parked();
+        cx.background_executor.advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("root-folder-tooltip").is_none());
+        }).unwrap();
+        cx.background_executor.advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let tooltip = window.within("root-folder-tooltip");
+            assert_eq!(tooltip.find("root-tooltip-name").value(), Some("very-long-root-folder-name"));
+            assert_eq!(tooltip.find("root-tooltip-path").value(), root.join("very-long-root-folder-name").to_str());
+            assert_eq!(tooltip.find("root-tooltip-branch").value(), Some("feature/tooltip"));
+        }).unwrap();
     }
 }
