@@ -12,17 +12,19 @@ pub(super) enum BottomTab {
     Results,
     Review,
     History,
+    Processes,
 }
 
 impl BottomTab {
     /// What the ▾ menu offers, in this order.
-    const ALL: [BottomTab; 3] = [Self::Results, Self::Review, Self::History];
+    const ALL: [BottomTab; 4] = [Self::Results, Self::Review, Self::History, Self::Processes];
 
     fn label(self) -> &'static str {
         match self {
             Self::Results => t("Results"),
             Self::Review => "Review",
             Self::History => "History",
+            Self::Processes => t("Processes"),
         }
     }
 
@@ -31,6 +33,7 @@ impl BottomTab {
             Self::Results => Icon::new(IconName::Search),
             Self::Review => Icon::new(Lucide::MessageSquareText),
             Self::History => Icon::new(Lucide::RotateCcwClock),
+            Self::Processes => Icon::new(Lucide::Activity),
         }
     }
 }
@@ -128,6 +131,7 @@ impl KitApp {
             // Have the threads ready by the time the robot is clicked.
             self.refresh_threads(annotations::THREADS_FRESH, cx);
         }
+        self.update_process_polling(cx);
         cx.notify();
     }
 
@@ -139,6 +143,7 @@ impl KitApp {
             Some(BottomTab::Results) => self.results_parts(cx),
             Some(BottomTab::Review) => self.review_parts(false, cx),
             Some(BottomTab::History) => self.review_parts(true, cx),
+            Some(BottomTab::Processes) => self.process_parts(cx),
             None => TabParts {
                 info: None,
                 actions: None,
@@ -254,6 +259,8 @@ mod tests {
         p.close(Review);
         assert_eq!((p.open, p.active()), (true, Some(History)), "the right neighbour comes forward");
         p.close(History);
+        assert_eq!(p.active(), Some(Processes));
+        p.close(Processes);
         assert_eq!(p.active(), Some(Results), "or else the left one");
         p.close(Results);
         assert_eq!((p.open, p.active(), p.tabs.len()), (true, None, 0), "empty, still shown");

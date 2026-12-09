@@ -89,6 +89,10 @@ Gewone bestanden en Git-diffs openen in dezelfde tabstrip (max. 10 van elk; de l
 | ⌘, (of het tandwiel linksonder) | instellingen |
 | esc | instellingen of resultatenpaneel sluiten |
 
+Open **Processes** in het onderpaneel voor de lokale, luisterende TCP-processen van de workspace. Kit koppelt de werkdirectory aan de repo en checkout (ook gelinkte Git-worktrees) en toont de poorten, PID en agentherkomst. Herkenbare services zoals Vite-modules, Java-applicaties en Gradle-processen krijgen een eigen naam. Je kunt filteren op repo, branch, runtime, poort, PID of threadnaam. De lijst ververst automatisch zolang de tab openstaat. Een groene indicator bevestigt de projectkoppeling, niet de applicatiegezondheid; oranje betekent een mogelijke koppeling. Een herkende T3-thread is klikbaar, ook als die bij een ander project hoort of al klaar is. Voor een herkende zelfstandige Codex-sessie opent de thread-ID de Codex-app; je kunt de ID ook kopiëren.
+
+**Stop process…** vraagt bevestiging en stuurt alleen een stopsignaal naar het geselecteerde, bevestigde proces (PID, starttijd, werkdirectory en listener worden opnieuw gecontroleerd). Alleen als het daarna nog luistert kun je een geforceerde stop aanvragen. Kit inspecteert lokale processen; Docker-containers zonder herkenbare host-werkdirectory en externe runtimes vallen buiten deze detectie.
+
 Kit indexeert de repos van de workspace bij het openen en houdt de index daarna bij met een file watcher (FSEvents): na het opslaan van een bronbestand bouwt Kit de index op de achtergrond opnieuw op (de hele workspace duurt ongeveer een halve seconde), en open tabs en de geschiedenis blijven gewoon werken. Een gelinkte worktree is een andere checkout en krijgt zijn eigen index zodra je er een diff van opent. ⌘-klik in die diff zoekt in die worktree: een doel in een bestand dat de worktree wijzigt opent de diff van dat bestand, de rest opent in de codeview met de branch op de tab.
 
 In Versiebeheer verdeel je de gewijzigde bestanden over je eigen groepen, onder Instellingen → Versiebeheer. Een bestand komt in de eerste groep met een regel die past; wat nergens past komt onder Overig. Een patroon zonder `/` past op de bestandsnaam (`*Controller.kt`), een patroon met `/` op het pad in de repo (`knowledge-base/graphql/schema.graphql`). Met `contains` moet ook de inhoud op een regex passen (`*.kt contains @GraphType`). Testcode (standaard `**/src/test/**`, `*Test.kt`, `*IT.kt`, `*.spec.ts` en dergelijke) blijft verborgen tot je de testknop naast Wijzigingen aanzet. Onderaan zie je hoeveel testbestanden verborgen zijn.
@@ -101,7 +105,7 @@ Kit bewaart gebruikersgegevens in `~/Library/Application Support/Kit/`. In `sett
 
 Kit start met zijn eigen thema's: Kit Night Drive in donkere modus en Kit Day Drive in lichte modus, elk met een eigen achtergrond (dezelfde weg, 's nachts en overdag). De thema's staan in `crates/kit-app/themes/kit/night-drive.json`, de afbeeldingen ernaast. Onder Instellingen → Weergave kies je een ander thema, of verwijder of vervang je de achtergrond.
 
-`KIT_DEBUG=1` logt navigatie naar stderr; `KIT_OPEN=pad:regel[,pad:regel…]` opent na het indexeren meteen die bestanden in tabs; `KIT_SETTINGS=bestand` gebruikt een ander settings-bestand; `KIT_PAGE=settings|projects|vcs|shortcuts` start op die instellingenpagina, `KIT_PAGE=git` in Versiebeheer.
+`KIT_DEBUG=1` logt navigatie naar stderr; `KIT_OPEN=pad:regel[,pad:regel…]` opent na het indexeren meteen die bestanden in tabs; `KIT_SETTINGS=bestand` gebruikt een ander settings-bestand; `KIT_PAGE=settings|projects|vcs|shortcuts` start op die instellingenpagina, `KIT_PAGE=git` in Versiebeheer en `KIT_PAGE=processes` opent de processentab (in Kit Dev kan `KIT_PROCESS_FILTER=28081` die alvast filteren).
 
 Iconen: JetBrains IntelliJ "New UI"-iconen (Apache-2.0), vastgepind op één intellij-community-commit via `scripts/fetch_icons.sh`.
 

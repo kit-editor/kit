@@ -85,6 +85,25 @@ fn scan_via(t3: &Path, dirs: &[PathBuf]) -> Scan {
 /// How `t3 thread list` says a folder is in no project.
 const NO_PROJECT: &str = "No T3 Code project matches";
 
+
+/// Exact thread lookup, including completed/delegated threads and threads from other projects.
+/// The process inspector only needs metadata, never the conversation itself.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ThreadDetails {
+    pub title: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub link: Option<String>,
+}
+
+pub fn thread_details(id: &str) -> Result<ThreadDetails, String> {
+    #[derive(Deserialize)]
+    struct Show { thread: ThreadDetails }
+    let json = run(&binary(), [OsStr::new("thread"), OsStr::new("show"), OsStr::new(id), OsStr::new("--json"), OsStr::new("--messages"), OsStr::new("0")], None)?;
+    serde_json::from_str::<Show>(&json).map(|s| s.thread).map_err(|e| tf!("unexpected output from t3: {e}", e = e))
+}
+
 /// Queue `message` as the thread's next turn; a busy thread is not interrupted.
 pub fn send(thread: &str, message: &str) -> Result<(), String> {
     send_via(&binary(), thread, message)

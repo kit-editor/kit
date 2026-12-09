@@ -17,6 +17,7 @@ mod release;
 mod updates;
 mod review;
 mod t3;
+mod processes;
 mod settings;
 mod themes;
 mod tree;
@@ -27,7 +28,7 @@ pub(crate) use i18n::{n, t};
 use gpui_kit::*;
 
 // Lucide icons beyond GPUI Kit's default 101, embedded on top of its `Assets`.
-gpui_kit::assets::icon_assets!(ExtraIcons, [SlidersHorizontal, GripVertical, Code, GitPullRequest, GitCommitHorizontal, SunMoon, Keyboard, Settings, FolderGit2, FolderPlus, Folder, Minus, Plus, Search, ArrowLeft, X, MessageSquareText, MessageSquarePlus, Pencil, Trash, GitBranch, GitCompare, RefreshCw, Columns2, Rows2, ChevronsUpDown, Bot, RotateCcwClock, FlaskConical, Eye, EyeOff, ArrowUp, ArrowDown, Crosshair, ListChevronsUpDown, ListChevronsDownUp, Download]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [SlidersHorizontal, GripVertical, Code, GitPullRequest, GitCommitHorizontal, SunMoon, Keyboard, Settings, FolderGit2, FolderPlus, Folder, Minus, Plus, Search, ArrowLeft, X, MessageSquareText, MessageSquarePlus, Pencil, Trash, GitBranch, GitCompare, RefreshCw, Columns2, Rows2, ChevronsUpDown, Bot, RotateCcwClock, FlaskConical, Eye, EyeOff, ArrowUp, ArrowDown, Crosshair, ListChevronsUpDown, ListChevronsDownUp, Download, Activity, Server, ExternalLink, Square, Copy]);
 
 struct AppAssets;
 const KIT_ICON_ASSET: &str = "kit/app-icon.png";

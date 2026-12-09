@@ -54,6 +54,7 @@ impl KitApp {
         self.shortcut_recorder = None;
         self.shortcut_notice = None;
         self.settings_open = open;
+        self.update_process_polling(cx);
         cx.notify();
     }
 

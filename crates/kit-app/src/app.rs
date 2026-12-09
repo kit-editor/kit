@@ -26,6 +26,7 @@ mod git_settings;
 mod git_view;
 mod indexes;
 mod projects;
+mod process_view;
 mod workspace_drag;
 mod sidebar_sections;
 mod settings_view;
@@ -105,6 +106,7 @@ pub struct KitApp {
     recent: Vec<FileRef>,
     results: Option<Results>,
     bottom: bottom::BottomPanel,
+    processes: process_view::ProcessView,
     review: crate::review::Review,
     review_panel: annotations::ReviewPanel,
     note_popover: Option<annotations::NotePopover>,
@@ -236,6 +238,7 @@ impl KitApp {
             recent: Vec::new(),
             results: None,
             bottom: Default::default(),
+            processes: process_view::ProcessView::new(window, cx),
             review,
             review_panel: Default::default(),
             note_popover: None,
@@ -276,6 +279,9 @@ impl KitApp {
         this.appearance.sync(&this.settings, window, cx);
         let mut this = this;
         this.refresh_changed_files(cx);
+        if std::env::var("KIT_PAGE").as_deref() == Ok("processes") {
+            this.show_bottom_tab(bottom::BottomTab::Processes, cx);
+        }
         if this.git_sidebar {
             this.git_refresh(cx);
         }
@@ -601,6 +607,7 @@ impl KitApp {
         } else {
             self.bottom.open = false;
         }
+        self.update_process_polling(cx);
         cx.notify();
     }
 
