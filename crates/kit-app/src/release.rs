@@ -155,13 +155,21 @@ fn plist(bundle: &Path, key: &str) -> Result<String> {
 }
 
 #[cfg(target_os = "macos")]
+fn verify_signature(bundle: &Path, requirement: &str) -> Result<()> {
+    // codesign treats a separate `-R` argument as a requirement *file*. The
+    // equals form is required when supplying the actual requirement language.
+    ensure!(Command::new("/usr/bin/codesign").args(["--verify", "--strict", "--deep", &format!("-R={requirement}")]).arg(bundle).stdout(Stdio::null()).stderr(Stdio::null()).status()?.success(), "release signature is not from Kit's trusted signing team");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn verify_bundle(bundle: &Path, version: &Version) -> Result<()> {
     ensure!(plist(bundle, "CFBundleIdentifier")? == BUNDLE_ID, "incorrect application identifier");
     ensure!(plist(bundle, "CFBundleShortVersionString")? == version.to_string(), "release version does not match app bundle");
     ensure!(plist(bundle, "CFBundleExecutable")? == "kit", "incorrect bundle executable");
     let team = team_id()?;
     let requirement = format!("anchor apple generic and identifier \"{BUNDLE_ID}\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{team}\"");
-    ensure!(Command::new("/usr/bin/codesign").args(["--verify", "--strict", "--deep", "-R", &requirement]).arg(bundle).stdout(Stdio::null()).stderr(Stdio::null()).status()?.success(), "release signature is not from Kit's trusted signing team");
+    verify_signature(bundle, &requirement)?;
     ensure!(Command::new("/usr/sbin/spctl").args(["--assess", "--type", "execute"]).arg(bundle).stdout(Stdio::null()).stderr(Stdio::null()).status()?.success(), "macOS rejected the release signature or notarization");
     Ok(())
 }
@@ -364,6 +372,30 @@ mod tests {
         zip.add_symlink("Kit.app/escape", "../../outside", zip::write::SimpleFileOptions::default()).unwrap();
         zip.finish().unwrap();
         assert!(validate_archive(&path).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn codesign_verifies_an_inline_requirement_and_rejects_a_wrong_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("kit-test");
+        fs::copy("/usr/bin/true", &executable).unwrap();
+        assert!(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-", "--identifier", BUNDLE_ID]).arg(&executable).output().unwrap().status.success());
+        verify_signature(&executable, &format!("identifier \"{BUNDLE_ID}\"")).unwrap();
+        assert!(verify_signature(&executable, "identifier \"invalid.example\"").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a genuine signed archive and a trusted Apple team build"]
+    fn validates_a_real_signed_release_archive() {
+        let archive = PathBuf::from(std::env::var_os("KIT_TEST_SIGNED_ARCHIVE").expect("signed release ZIP path"));
+        validate_archive(&archive).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&archive).arg(dir.path()).status().unwrap().success());
+        let bundle = dir.path().join("Kit.app");
+        let version = Version::parse(&plist(&bundle, "CFBundleShortVersionString").unwrap()).unwrap();
+        verify_bundle(&bundle, &version).unwrap();
     }
 
     #[cfg(target_os = "macos")]
