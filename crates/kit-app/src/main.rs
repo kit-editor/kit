@@ -77,6 +77,7 @@ actions!(
         NextTab,
         PrevTab,
         Annotate,
+        ToggleBlame,
         ToggleReview,
         JumpToSource,
         OpenProject,

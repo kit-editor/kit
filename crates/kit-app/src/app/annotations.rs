@@ -67,17 +67,24 @@ pub(super) struct SelectionButton {
 }
 
 /// The editor's right-click menu: add a note on the selection, then the usual items.
-pub(super) fn editor_context_menu(editor: Entity<EditorState>) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static {
+pub(super) fn editor_context_menu(editor: Entity<EditorState>, blame_visible: bool) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static {
     move |menu, _, cx| {
         let st = editor.read(cx);
-        let span = selection_span(st);
-        let label = match span.cols {
-            Some(_) => t("Comment on selection…").to_string(),
-            None if span.end > span.start => tf!("Comment on lines {lines}…", lines = span.label()),
-            None => tf!("Comment on line {line}…", line = span.label()),
-        };
-        default_context_menu(menu.menu(label, Box::new(Annotate)).separator(), st.context_menu_capabilities())
+        build_editor_menu(menu, st, blame_visible, super::blame::is_blame_gutter(st.context_menu_hit()))
     }
+}
+
+fn build_editor_menu(menu: NativeMenu, st: &EditorState, blame_visible: bool, gutter: bool) -> NativeMenu {
+    let menu = if gutter {
+        menu.menu_with_check(t("Git blame"), blame_visible, Box::new(ToggleBlame)).separator()
+    } else { menu };
+    let span = selection_span(st);
+    let label = match span.cols {
+        Some(_) => t("Comment on selection…").to_string(),
+        None if span.end > span.start => tf!("Comment on lines {lines}…", lines = span.label()),
+        None => tf!("Comment on line {line}…", line = span.label()),
+    };
+    default_context_menu(menu.menu(label, Box::new(Annotate)).separator(), st.context_menu_capabilities())
 }
 
 pub(super) struct NotePopover {
@@ -254,8 +261,31 @@ impl KitApp {
         cx.notify();
     }
 
-    /// A click on a note marker in the gutter opens its notes, before the editor sees the click.
+    /// Gutter clicks handled before the editor: notes on the left, and the whole
+    /// gutter context menu on the right (including its otherwise inert padding).
     pub(super) fn on_editor_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.button == MouseButton::Right {
+            self.pending_gutter_menu = None;
+            if self.note_popover.as_ref().is_some_and(|p| p.draft.is_some()) { return; }
+            let Some(tab) = self.active_tab() else { return };
+            let hit = tab.editor.read(cx).hit_test(e.position);
+            if !super::blame::is_blame_gutter(hit) { return; }
+            // The native input only receives clicks in its own hitbox, not all
+            // of the gutter's padding. Handle the bar consistently here, without
+            // also opening a second context menu from the editor.
+            cx.stop_propagation();
+            tab.editor.update(cx, |st, cx| {
+                if let Some(row) = hit.and_then(|h| h.row) {
+                    let offset = st.text().line_start_offset(row);
+                    if !st.selected_range().contains(&offset) {
+                        st.set_cursor_position(lsp_types::Position::new(row as u32, 0), window, cx);
+                    }
+                }
+                st.focus(window, cx);
+            });
+            self.pending_gutter_menu = Some((tab.editor.downgrade(), e.position));
+            return;
+        }
         if e.button == MouseButton::Left {
             self.selection_button.dragging = true;
         }
@@ -274,7 +304,18 @@ impl KitApp {
         self.open_notes(file, Span::lines(row, row), window, cx);
     }
 
-    pub(super) fn on_editor_mouse_up(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_editor_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.button == MouseButton::Right {
+            if let Some((editor, position)) = self.pending_gutter_menu.take() {
+                if let Some(tab) = self.active_tab().filter(|tab| tab.editor.downgrade() == editor)
+                    && super::blame::is_blame_gutter(tab.editor.read(cx).hit_test(e.position)) {
+                    cx.stop_propagation();
+                    let menu = build_editor_menu(NativeMenu::new(), tab.editor.read(cx), tab.blame.visible(), true);
+                    menu.show(position, window, cx);
+                }
+            }
+            return;
+        }
         if std::mem::take(&mut self.selection_button.dragging) {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
             cx.notify();

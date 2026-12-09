@@ -99,6 +99,13 @@ impl Indexes {
         self.slots.get(ix.0 as usize)?.label.as_ref()
     }
 
+    /// Headless UI tests use a deterministic executor that cannot be woken by
+    /// the native filesystem watcher thread.
+    #[cfg(test)]
+    pub(super) fn stop_watching(&mut self) {
+        self.watcher = None;
+    }
+
     fn watch(&mut self, ix: IndexId) {
         let (Some(watcher), Some(slot)) = (self.watcher.as_mut(), self.slots.get(ix.0 as usize)) else { return };
         let folders = if slot.members.is_empty() { std::slice::from_ref(&slot.root) } else { slot.members.as_slice() };

@@ -6,9 +6,10 @@
 //! Every function blocks; call them on the background executor.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 /// One checkout of a repository: the main one or a linked worktree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,25 +114,102 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// Patches larger than this are not shown.
 pub const MAX_PATCH: usize = 4 << 20;
 
-fn git(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
-    Command::new("git")
-        .arg("-C")
+fn git_command(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C")
         .arg(dir)
         // Paths as they are (no octal escapes), never a pager or colours.
         .args(["-c", "core.quotepath=off", "-c", "color.ui=false", "--no-pager"])
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0") // a reader must not take index.lock
-        .output()
+        .env("GIT_OPTIONAL_LOCKS", "0"); // a reader must not take index.lock
+    command
+}
+
+fn git(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
+    git_command(dir).args(args).output()
 }
 
 /// Stdout of a command that must succeed.
 fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = git(dir, args).map_err(|e| format!("git: {e}"))?;
+    stdout(out)
+}
+
+fn stdout(out: Output) -> Result<String, String> {
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(err.lines().next().unwrap_or("git failed").trim().to_string());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlameAuthor {
+    pub name: String,
+    /// Git's author-time, in Unix seconds.
+    pub time: i64,
+}
+
+/// The author and date of the last commit touching each line of the displayed source. `None`
+/// denotes an uncommitted line (Git's all-zero object ID), not the current Git user.
+/// Pass the editor snapshot to Git: the file on disk may have changed since it opened.
+pub fn blame(path: &Path, source: &str) -> Result<Vec<Option<BlameAuthor>>, String> {
+    let dir = path.parent().ok_or("missing parent directory")?;
+    let name = path.file_name().ok_or("missing file name")?;
+    let mut child = git_command(dir)
+        .args(["blame", "--line-porcelain", "--encoding=UTF-8", "--contents", "-", "--"])
+        .arg(name)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("git: {e}"))?;
+    let mut stdin = child.stdin.take().unwrap();
+    // Read stdout/stderr while writing stdin; neither pipe can fill up and deadlock
+    // the other, even on a long file. Dropping stdin signals EOF to Git.
+    let (out, written) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(source.as_bytes()));
+        (child.wait_with_output(), writer.join().unwrap())
+    });
+    let out = stdout(out.map_err(|e| format!("git: {e}"))?)?;
+    written.map_err(|e| format!("git: {e}"))?;
+    let authors = parse_blame(&out)?;
+    if authors.len() != source.lines().count() {
+        return Err("blame does not match the displayed lines".into());
+    }
+    Ok(authors)
+}
+
+fn parse_blame(porcelain: &str) -> Result<Vec<Option<BlameAuthor>>, String> {
+    // --line-porcelain repeats the author metadata for every source line. The
+    // final line number in the header is in the displayed file, not its parent.
+    let mut authors = Vec::new();
+    let mut lines = porcelain.lines();
+    while let Some(header) = lines.next() {
+        let mut fields = header.split_whitespace();
+        let oid = fields.next().ok_or("missing blame object ID")?;
+        let row = fields.nth(1).and_then(|n| n.parse::<usize>().ok());
+        if row != Some(authors.len() + 1) || !matches!(oid.len(), 40 | 64)
+            || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid blame header".into());
+        }
+        let mut author = None;
+        let mut time = None;
+        let mut complete = false;
+        for line in lines.by_ref() {
+            if let Some(name) = line.strip_prefix("author ") {
+                author = Some(name.to_string());
+            } else if let Some(value) = line.strip_prefix("author-time ") {
+                time = value.parse::<i64>().ok();
+            } else if line.starts_with('\t') {
+                complete = true;
+                break;
+            }
+        }
+        if !complete { return Err("incomplete blame line".into()); }
+        authors.push(if oid.bytes().all(|b| b == b'0') {
+            None
+        } else {
+            Some(BlameAuthor { name: author.ok_or("missing blame author")?, time: time.ok_or("missing blame author time")? })
+        });
+    }
+    Ok(authors)
 }
 
 fn rev(dir: &Path, spec: &str) -> Option<String> {
@@ -558,6 +636,41 @@ mod tests {
         assert!(list[0].main && !list[1].main);
         assert_eq!(list[0].branch.as_deref(), Some("main"));
         assert_eq!(list[1].label(), "w @ def");
+    }
+
+    #[test]
+    fn blame_uses_the_displayed_snapshot_and_commit_authors_in_a_worktree() {
+        let tmp = std::env::temp_dir().join(format!("kit-git-blame-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        let file = repo.join("src/with spaces.kt");
+        std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-qm", "first", "--author", "Alice Example <alice@example.org>", "--date", "2022-10-10T12:00:00+00:00"]);
+        let wt = tmp.join("checkout");
+        sh(&repo, &["worktree", "add", "-qb", "feature", wt.to_str().unwrap()]);
+        let file = wt.join("src/with spaces.kt");
+        std::fs::write(&file, "one\ndeux\nthree\n").unwrap();
+        sh(&wt, &["add", "."]);
+        sh(&wt, &["commit", "-qm", "second", "--author", "Élodie Test <elodie@example.org>", "--date", "2026-01-06T12:00:00+00:00"]);
+
+        // Even if the disk changes, blame must match the snapshot in the editor.
+        std::fs::write(&file, "different file on disk\n").unwrap();
+        let authors = blame(&file, "one\nnew line\ndeux\nthree\n").unwrap();
+        let author = |name: &str, date: &str| Some(BlameAuthor {
+            name: name.into(), time: chrono::DateTime::parse_from_rfc3339(date).unwrap().timestamp(),
+        });
+        let alice = author("Alice Example", "2022-10-10T12:00:00+00:00");
+        let elodie = author("Élodie Test", "2026-01-06T12:00:00+00:00");
+        assert_eq!(authors, vec![alice.clone(), None, elodie, alice.clone()]);
+        // The main checkout has a different HEAD and must not inherit Élodie's commit.
+        assert_eq!(blame(&repo.join("src/with spaces.kt"), "one\ntwo\nthree\n").unwrap(), vec![alice; 3]);
+        // Git returns no attribution for the extra empty editor row after a final newline.
+        assert_eq!(blame(&file, "one\ndeux\nthree").unwrap().len(), 3);
+        assert!(blame(&wt.join("src/untracked.kt"), "untracked\n").is_err());
+        _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

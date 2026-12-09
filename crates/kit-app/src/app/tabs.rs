@@ -18,6 +18,7 @@ pub struct Tab {
     pub shared: Rc<RefCell<Shared>>,
     /// Review notes in the gutter and the text.
     pub notes: super::annotations::NoteDecorations,
+    pub(super) blame: super::blame::Blame,
     /// Keeps the import block folded until the user opens it.
     _imports: Option<Subscription>,
 }
@@ -36,6 +37,10 @@ pub(super) struct OpenTab {
 impl OpenTab {
     pub(super) fn code(&self) -> Option<&Tab> {
         if let TabKind::Code(tab) = &self.kind { Some(tab) } else { None }
+    }
+
+    pub(super) fn code_mut(&mut self) -> Option<&mut Tab> {
+        if let TabKind::Code(tab) = &mut self.kind { Some(tab) } else { None }
     }
 
     pub(super) fn diff(&self) -> Option<&DiffTab> {
@@ -96,7 +101,7 @@ impl KitApp {
         let imports = import_block(&src).map(|block| fold_imports(&editor, block, cx));
         shared.borrow_mut().current = index.ctx_from_source(file.id, src);
         let notes = Self::new_note_decorations(&editor, window, cx);
-        let at = self.insert_tab(TabKind::Code(Tab { file, editor, shared, notes, _imports: imports }));
+        let at = self.insert_tab(TabKind::Code(Tab { file, editor, shared, notes, blame: Default::default(), _imports: imports }));
         self.sync_note_marks(cx);
         Some(at)
     }

@@ -15,6 +15,7 @@ use gpui_kit::component::{ActiveTheme, Disableable as _, IconName, InteractiveEl
 use gpui_kit::prelude::FluentBuilder;
 use kit_index::{Conf, DeclId, FileId, Index, Target, Usage, UsageKind};
 mod annotations;
+mod blame;
 mod bottom;
 mod diff_nav;
 mod diff_notes;
@@ -109,6 +110,7 @@ pub struct KitApp {
     note_popover: Option<annotations::NotePopover>,
     note_seq: u64,
     selection_button: annotations::SelectionButton,
+    pending_gutter_menu: Option<(WeakEntity<EditorState>, gpui::Point<Pixels>)>,
     sidebar_open: bool,
     sidebar_split: Entity<ResizableState>,
     bottom_split: Entity<ResizableState>,
@@ -239,6 +241,7 @@ impl KitApp {
             note_popover: None,
             note_seq: 0,
             selection_button: Default::default(),
+            pending_gutter_menu: None,
             sidebar_open: true,
             sidebar_split: cx.new(|_| ResizableState::default()),
             bottom_split: cx.new(|_| ResizableState::default()),
@@ -1308,14 +1311,17 @@ impl Render for KitApp {
             _ if self.active_diff().is_some() => self.render_diff_body(cx),
             Some(tab) => {
                 let theme = cx.theme();
-                Editor::new(&tab.editor)
-                    .context_menu(annotations::editor_context_menu(tab.editor.clone()))
+                let editor = Editor::new(&tab.editor)
+                    .context_menu(annotations::editor_context_menu(tab.editor.clone(), tab.blame.visible()))
                     .readonly(true)
                     .bordered(false)
                     .p_0()
                     .h(relative(1.))
                     .font_family(theme.mono_font_family.clone())
                     .text_size(theme.mono_font_size)
+                    .into_any_element();
+                div().relative().size_full().child(editor)
+                    .children(tab.blame.render(&tab.editor, window, cx))
                     .into_any_element()
             }
             None => self.render_empty(cx).into_any_element(),
@@ -1330,6 +1336,7 @@ impl Render for KitApp {
                     .capture_any_mouse_down(cx.listener(Self::on_editor_mouse_down))
                     .capture_any_mouse_up(cx.listener(Self::on_editor_mouse_up))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_editor_mouse_up))
+                    .on_mouse_up_out(MouseButton::Right, cx.listener(Self::on_editor_mouse_up))
                     .child(body)
                     .children(toast)
                     .children(selection_button)
@@ -1380,6 +1387,7 @@ impl Render for KitApp {
             .on_action(cx.listener(Self::toggle_review))
             .on_action(cx.listener(Self::jump_to_source))
             .on_action(cx.listener(Self::annotate))
+            .on_action(cx.listener(Self::toggle_blame))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::expand_selected))
             .on_action(cx.listener(Self::collapse_all))
