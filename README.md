@@ -99,10 +99,10 @@ target/release/kit-probe <repo>            # REPL: class Foo · file foo · impl
 ## Builds, releases en updates (macOS)
 
 De workflow [Build Kit](.github/workflows/build.yml) test en bundelt Kit op GitHub Actions voor
-Apple Silicon (`arm64`) en Intel (`x86_64`). Elke push naar `main` levert een ZIP per architectuur
-op als Actions-artifact; deze ontwikkelbuilds worden **niet** als update aangeboden. Een stabiele
-tag `vX.Y.Z` op `main` maakt pas na succesvolle tests, Developer ID-signing en Apple-notarisatie
-een GitHub Release met `Kit-macos-arm64.zip` en `Kit-macos-x86_64.zip`.
+Apple Silicon (`arm64`) en Intel (`x86_64`). Gewone pushes naar `main` starten geen workflow.
+Een stabiele tag `vX.Y.Z` op `main` maakt pas na succesvolle tests, Developer ID-signing en
+Apple-notarisatie een GitHub Release met `Kit-macos-arm64.zip` en `Kit-macos-x86_64.zip`.
+Een ontwikkelbuild kan handmatig via Actions worden gestart en wordt niet als update aangeboden.
 
 ### Eenmalige configuratie door een repo-admin
 
@@ -125,10 +125,11 @@ publiceert de workflow geen release. De API-key en certificaat mogen nooit in Gi
 
 ### Een release maken
 
-1. Verhoog `version` onder `[workspace.package]` in `Cargo.toml` en werk `Cargo.lock` bij
+1. Verhoog `version` onder `[workspace.package]` in `Cargo.toml` alleen voor een bewuste release
+   (niet bij gewone wijzigingen of lokale installaties) en werk `Cargo.lock` bij
    (`cargo check -p kit-app`); commit de versie op `main`.
-2. Maak een tag met exact die versie, bijvoorbeeld `git tag v0.1.1`, en push die tag met
-   `git push origin v0.1.1`.
+2. Maak een tag met exact die versie, bijvoorbeeld `git tag -a v0.1.2 -m 'Kit 0.1.2'`, en push
+   die tag met `git push origin v0.1.2`.
 3. Controleer [Actions](https://github.com/kit-editor/kit/actions) en [Releases](https://github.com/kit-editor/kit/releases).
    De eerste **ondertekende** Kit-versie moet handmatig eenmaal geïnstalleerd worden (uitpakken en
    `Kit.app` in `/Applications` plaatsen). Lokale unsigned builds hebben geen vertrouwde team-ID
