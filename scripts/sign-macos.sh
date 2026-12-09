@@ -15,7 +15,13 @@ APP=${1:?Pass the Kit.app bundle}
 tmp=$(mktemp -d)
 keychain="$tmp/kit-sign.keychain-db"
 password=$(openssl rand -hex 32)
+original_keychains=()
+while IFS= read -r entry; do
+  [[ -n "$entry" ]] && original_keychains+=("$entry")
+done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"(.*)"[[:space:]]*$/\1/')
 cleanup() {
+  # Restore the runner's search list before removing the temporary keychain.
+  security list-keychains -d user -s ${original_keychains[@]+"${original_keychains[@]}"} >/dev/null 2>&1 || true
   security delete-keychain "$keychain" >/dev/null 2>&1 || true
   /bin/rm -f "$tmp/certificate.p12" "$tmp/notary.p8" "$tmp/Kit.zip"
   rmdir "$tmp" 2>/dev/null || true
@@ -29,6 +35,10 @@ security set-keychain-settings -lut 3600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
 security import "$tmp/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+# codesign searches the standard keychain list for the intermediate CA even
+# when --keychain restricts the signing identity itself.
+security list-keychains -d user -s "$keychain" ${original_keychains[@]+"${original_keychains[@]}"}
+security find-identity -v -p codesigning "$keychain" | grep -F "$MACOS_SIGNING_IDENTITY"
 
 codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$MACOS_SIGNING_IDENTITY" "$APP"
 requirement="anchor apple generic and identifier \"dev.kit-browser.Kit\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$KIT_UPDATE_TEAM_ID\""
