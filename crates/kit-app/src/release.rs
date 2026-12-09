@@ -8,12 +8,12 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fs::{self, File}, io::{Read, Write}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicU64, Ordering}, time::Duration};
 use tempfile::TempDir;
 
-const REPO: &str = "https://api.github.com/repos/dobby/kit";
+const REPO: &str = "https://api.github.com/repos/kit-editor/kit";
 const MAX_JSON: u64 = 2 << 20;
 const MAX_ASSET: u64 = 1 << 30;
 const MAX_EXPANDED: u64 = 2 << 30;
 const BUNDLE_ID: &str = "dev.kit-browser.Kit";
-pub const RELEASES_PAGE: &str = "https://github.com/dobby/kit/releases";
+pub const RELEASES_PAGE: &str = "https://github.com/kit-editor/kit/releases";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -77,7 +77,7 @@ fn credential() -> Option<String> {
         .env("GIT_TERMINAL_PROMPT", "0").env("GIT_ASKPASS", "/usr/bin/false")
         .env("GCM_INTERACTIVE", "never")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    child.stdin.take()?.write_all(b"protocol=https\nhost=github.com\npath=dobby/kit.git\n\n").ok()?;
+    child.stdin.take()?.write_all(b"protocol=https\nhost=github.com\npath=kit-editor/kit.git\n\n").ok()?;
     let out = child.wait_with_output().ok()?;
     if !out.status.success() { return None; }
     let text = String::from_utf8(out.stdout).ok()?;

@@ -5,7 +5,7 @@ use gpui_kit::*;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::component::link::Link;
 
-const GITHUB: &str = "https://github.com/dobby/kit";
+const GITHUB: &str = "https://github.com/kit-editor/kit";
 
 #[derive(Default)]
 struct State {
@@ -110,7 +110,7 @@ impl Render for About {
                 .child(v_flex().gap_0()
                     .child(div().text_xl().line_height(relative(1.05)).font_weight(FontWeight::MEDIUM).child("Kit"))
                     .child(div().text_sm().line_height(relative(1.1)).text_color(theme.muted_foreground).child(env!("CARGO_PKG_VERSION")))))
-            .child(Link::new("github").href(GITHUB).text_sm().child("github.com/dobby/kit"))
+            .child(Link::new("github").href(GITHUB).text_sm().child("github.com/kit-editor/kit"))
     }
 }
 

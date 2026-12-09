@@ -106,8 +106,8 @@ een GitHub Release met `Kit-macos-arm64.zip` en `Kit-macos-x86_64.zip`.
 
 ### Eenmalige configuratie door een repo-admin
 
-In [Settings → Secrets and variables → Actions](https://github.com/dobby/kit/settings/secrets/actions)
-van de private repository `dobby/kit`:
+In [Settings → Secrets and variables → Actions](https://github.com/kit-editor/kit/settings/secrets/actions)
+van de private repository `kit-editor/kit`:
 
 | Type | Naam | Inhoud |
 |---|---|---|
@@ -129,7 +129,7 @@ publiceert de workflow geen release. De API-key en certificaat mogen nooit in Gi
    (`cargo check -p kit-app`); commit de versie op `main`.
 2. Maak een tag met exact die versie, bijvoorbeeld `git tag v0.1.1`, en push die tag met
    `git push origin v0.1.1`.
-3. Controleer [Actions](https://github.com/dobby/kit/actions) en [Releases](https://github.com/dobby/kit/releases).
+3. Controleer [Actions](https://github.com/kit-editor/kit/actions) en [Releases](https://github.com/kit-editor/kit/releases).
    De eerste **ondertekende** Kit-versie moet handmatig eenmaal geïnstalleerd worden (uitpakken en
    `Kit.app` in `/Applications` plaatsen). Lokale unsigned builds hebben geen vertrouwde team-ID
    en zullen een automatische installatie weigeren; de updatecontrole werkt wel.
