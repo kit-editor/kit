@@ -1,6 +1,6 @@
 //! Native application menus and the About window.
 
-use crate::{AboutKit, ExitKit, OpenProject, launch, t};
+use crate::{AboutKit, CheckForUpdates, ExitKit, OpenProject, launch, t};
 use gpui_kit::*;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::component::link::Link;
@@ -17,9 +17,11 @@ impl Global for State {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(State::default());
+    crate::updates::init(cx);
     cx.on_action(|_: &OpenProject, cx| open_folder_dialog(cx));
     cx.on_action(|_: &ExitKit, cx| exit(cx));
     cx.on_action(|_: &AboutKit, cx| show_about(cx));
+    cx.on_action(|_: &CheckForUpdates, cx| crate::updates::check(true, cx));
     set_menus(cx);
 }
 
@@ -35,7 +37,7 @@ pub fn set_menus(cx: &App) {
             MenuItem::separator(),
             MenuItem::action(t("Exit"), ExitKit),
         ]),
-        Menu::new(t("Help")).items([MenuItem::action(t("About"), AboutKit)]),
+        Menu::new(t("Help")).items([MenuItem::action(t("Check for updates"), CheckForUpdates), MenuItem::separator(), MenuItem::action(t("About"), AboutKit)]),
     ]);
     #[cfg(target_os = "macos")]
     {
@@ -114,7 +116,7 @@ impl Render for About {
 
 #[cfg(test)]
 mod tests {
-    use super::{AboutKit, ExitKit, OpenProject, State, init};
+    use super::{AboutKit, CheckForUpdates, ExitKit, OpenProject, State, init};
     use gpui_kit::{OwnedMenuItem, TestAppContext};
 
     #[gpui_kit::test]
@@ -124,7 +126,7 @@ mod tests {
             init(cx);
             let menus = cx.get_menus().unwrap();
             assert_eq!(menus.len(), 3);
-            assert!(matches!(&menus[2].items[..], [OwnedMenuItem::Action { action, .. }] if action.as_any().is::<AboutKit>()));
+            assert!(matches!(&menus[2].items[..], [OwnedMenuItem::Action { action, .. }, OwnedMenuItem::Separator, OwnedMenuItem::Action { action: about, .. }] if action.as_any().is::<CheckForUpdates>() && about.as_any().is::<AboutKit>()));
             assert!(cx.is_action_available(&ExitKit));
             cx.dispatch_action(&AboutKit);
         });

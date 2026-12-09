@@ -95,3 +95,58 @@ cargo build --release -p kit-probe
 target/release/kit-probe <repo> stats
 target/release/kit-probe <repo>            # REPL: class Foo · file foo · impls Foo · usages Foo · def path:line:col
 ```
+
+## Builds, releases en updates (macOS)
+
+De workflow [Build Kit](.github/workflows/build.yml) test en bundelt Kit op GitHub Actions voor
+Apple Silicon (`arm64`) en Intel (`x86_64`). Elke push naar `main` levert een ZIP per architectuur
+op als Actions-artifact; deze ontwikkelbuilds worden **niet** als update aangeboden. Een stabiele
+tag `vX.Y.Z` op `main` maakt pas na succesvolle tests, Developer ID-signing en Apple-notarisatie
+een GitHub Release met `Kit-macos-arm64.zip` en `Kit-macos-x86_64.zip`.
+
+### Eenmalige configuratie door een repo-admin
+
+In [Settings → Secrets and variables → Actions](https://github.com/dobby/kit/settings/secrets/actions)
+van de private repository `dobby/kit`:
+
+| Type | Naam | Inhoud |
+|---|---|---|
+| Variable | `MACOS_TEAM_ID` | Apple Developer Team ID (10 tekens; wordt in Kit ingebakken als vertrouwde update-identity) |
+| Variable | `MACOS_SIGNING_IDENTITY` | Volledige naam van het Developer ID Application-certificaat |
+| Secret | `MACOS_CERTIFICATE_P12` | Base64 van de geëxporteerde Developer ID Application `.p12` met private key |
+| Secret | `MACOS_CERTIFICATE_PASSWORD` | Wachtwoord van de `.p12` |
+| Secret | `MACOS_NOTARY_KEY` | Base64 van de App Store Connect API `.p8`-key met notarisatietoegang |
+| Secret | `MACOS_NOTARY_KEY_ID` | Key ID van de API-key |
+| Secret | `MACOS_NOTARY_ISSUER_ID` | Issuer ID van de API-key |
+
+Bescherm de release-tags en beperk wie de workflow of signingsecrets kan wijzigen. De runner maakt
+voor signing een tijdelijke keychain; als credentials ontbreken of macOS de build weigert,
+publiceert de workflow geen release. De API-key en certificaat mogen nooit in Git of de binary staan.
+
+### Een release maken
+
+1. Verhoog `version` onder `[workspace.package]` in `Cargo.toml` en werk `Cargo.lock` bij
+   (`cargo check -p kit-app`); commit de versie op `main`.
+2. Maak een tag met exact die versie, bijvoorbeeld `git tag v0.1.1`, en push die tag met
+   `git push origin v0.1.1`.
+3. Controleer [Actions](https://github.com/dobby/kit/actions) en [Releases](https://github.com/dobby/kit/releases).
+   De eerste **ondertekende** Kit-versie moet handmatig eenmaal geïnstalleerd worden (uitpakken en
+   `Kit.app` in `/Applications` plaatsen). Lokale unsigned builds hebben geen vertrouwde team-ID
+   en zullen een automatische installatie weigeren; de updatecontrole werkt wel.
+
+### Hoe Kit updates vindt
+
+Kit controleert bij het opstarten en daarna om de zes uur, of op verzoek via **Help → Check for
+updates**. Links van Settings staat het downloadicoon: een stip betekent dat er een nieuwere
+stabiele versie is, een cirkel toont de werkelijke downloadpercentages. Na verificatie kiest de
+gebruiker **Restart to update**; Kit verwisselt de twee appbundles atomair op hetzelfde volume en
+start de nieuwe versie nadat het oude proces gestopt is. De instellingen, reviews, werkruimtes en
+`kit`/`trae`-shims blijven ongemoeid. Het applicatiepad moet schrijfbaar zijn voor de gebruiker.
+
+De private GitHub-repository vereist leestoegang: Kit gebruikt eerst anonieme toegang en anders de
+bestaande Git-credentialhelper (op macOS doorgaans `osxkeychain`). Een eventueel afzonderlijk
+read-only GitHub-token kan voor een opdracht via `KIT_UPDATE_TOKEN` worden aangeleverd; het wordt
+niet in settings, URL's of logs opgeslagen. Er is geen token in de binary ingebakken.
+Kit controleert versies, de SHA-256-digest van het GitHub-asset, het ZIP-formaat en de notarized
+Developer ID-signature van de app tegen de vertrouwde Apple Team ID, vóór het vervangen van Kit.
+`KIT_DISABLE_UPDATES=1` schakelt automatische checks voor lokale ontwikkelruns uit.

@@ -4,7 +4,7 @@
 #   open target/release/Kit.app --args ~/projects/some-repo
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --release -p kit-app
+cargo build --locked --release -p kit-app
 
 APP=target/release/Kit.app
 ICONSET=target/release/Kit.iconset

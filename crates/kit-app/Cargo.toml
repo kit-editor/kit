@@ -19,6 +19,10 @@ futures = "0.3"
 lsp-types.workspace = true
 anyhow.workspace = true
 chrono = "0.4"
+semver = "1"
+sha2 = "0.11"
+tempfile = "3"
+zip = { version = "4.6", default-features = false }
 mimalloc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -26,6 +30,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+libc = "0.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSMenu", "NSResponder"] }
 
 [dev-dependencies]

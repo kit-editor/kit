@@ -13,6 +13,8 @@ mod launch;
 mod palette;
 mod project;
 mod recent_files;
+mod release;
+mod updates;
 mod review;
 mod t3;
 mod settings;
@@ -25,7 +27,7 @@ pub(crate) use i18n::{n, t};
 use gpui_kit::*;
 
 // Lucide icons beyond GPUI Kit's default 101, embedded on top of its `Assets`.
-gpui_kit::assets::icon_assets!(ExtraIcons, [SlidersHorizontal, GripVertical, Code, GitPullRequest, GitCommitHorizontal, SunMoon, Keyboard, Settings, FolderGit2, FolderPlus, Folder, Minus, Plus, Search, ArrowLeft, X, MessageSquareText, MessageSquarePlus, Pencil, Trash, GitBranch, GitCompare, RefreshCw, Columns2, Rows2, ChevronsUpDown, Bot, RotateCcwClock, FlaskConical, Eye, EyeOff, ArrowUp, ArrowDown, Crosshair, ListChevronsUpDown, ListChevronsDownUp]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [SlidersHorizontal, GripVertical, Code, GitPullRequest, GitCommitHorizontal, SunMoon, Keyboard, Settings, FolderGit2, FolderPlus, Folder, Minus, Plus, Search, ArrowLeft, X, MessageSquareText, MessageSquarePlus, Pencil, Trash, GitBranch, GitCompare, RefreshCw, Columns2, Rows2, ChevronsUpDown, Bot, RotateCcwClock, FlaskConical, Eye, EyeOff, ArrowUp, ArrowDown, Crosshair, ListChevronsUpDown, ListChevronsDownUp, Download]);
 
 struct AppAssets;
 const KIT_ICON_ASSET: &str = "kit/app-icon.png";
@@ -83,6 +85,7 @@ actions!(
         OpenProject,
         ExitKit,
         AboutKit,
+        CheckForUpdates,
     ]
 );
 
@@ -210,6 +213,7 @@ fn main() {
             bind_sidebar(&settings.sidebar_shortcut, cx);
             app_menu::init(cx);
             cx.set_global(Projects::default());
+            updates::auto_check(cx);
             cx.on_window_closed(|cx, closed| {
                 cx.global_mut::<Projects>().0.retain(|(_, _, w)| w.window_id() != closed);
                 if cx.windows().is_empty() {

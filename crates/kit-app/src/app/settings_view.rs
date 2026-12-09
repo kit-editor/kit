@@ -115,6 +115,7 @@ impl KitApp {
                     })),
             )
             .child(div().flex_1())
+            .children(crate::updates::sidebar_button(cx))
             .child(
                 Button::new("sidebar-settings")
                     .ghost()
