@@ -56,8 +56,7 @@ pub struct Catalog {
 impl Global for Catalog {}
 
 pub fn user_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/Kit/themes"))
+    Some(crate::settings::path()?.parent()?.join("themes"))
 }
 
 impl Catalog {

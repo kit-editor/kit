@@ -40,9 +40,25 @@ kit ~/projects/marcando-platform            # een map
 kit src/main/kotlin/Foo.kt:42               # een bestand op een regel (ook --goto pad:regel:kolom)
 ```
 
-Er draait één Kit, met een venster per project. Een volgende `kit …` geeft het bestand door aan
-dat venster: aan het open project dat het bevat, anders aan een geconfigureerde workspace of aan
-de git-repo van het bestand. Ontwikkelen zonder installeren: `scripts/bundle.sh` en `scripts/kit`.
+Er draait één geïnstalleerde Kit, met een venster per project. Een volgende `kit …` geeft het bestand
+door aan dat venster: aan het open project dat het bevat, anders aan een geconfigureerde workspace
+of aan de git-repo van het bestand.
+
+### Ontwikkelen naast de geïnstalleerde Kit
+
+```sh
+scripts/dev.sh                              # opent de huidige map
+scripts/dev.sh ~/projects/marcando-platform  # opent een ander project
+```
+
+Dit bouwt de actuele broncode in debug-modus en start `target/debug/Kit Dev.app`, met een eigen
+app-identiteit en gebruikersgegevens in `~/Library/Application Support/Kit Dev/`. De geïnstalleerde
+`/Applications/Kit.app` kan gewoon openblijven. Kit Dev heeft geen productie-socket en controleert
+niet echt op updates. Klik op de DEV-pill om de update-UI te simuleren. T3-berichten zijn standaard
+uitgeschakeld; geef expliciet `KIT_T3=<pad>` mee als je
+de echte integratie wilt testen. Sluit Kit Dev af met ⌘Q en start `scripts/dev.sh` opnieuw om nieuwe
+code te laden. `scripts/kit` blijft een alias voor deze ontwikkellauncher. Een lokale ontwikkelbuild
+wijzigt de versie in `Cargo.toml` niet en maakt geen release.
 
 **T3 Code "Open in".** T3 heeft een vaste lijst editors en toont er een als zijn commando op de PATH
 staat. `install.sh --t3 trae` zet een `trae`-commando dat Kit opent, dus Kit staat in T3 als

@@ -34,7 +34,7 @@ const SHIPPED: &[(&str, &str, &[u8], f32, f32)] = &[
 
 /// Where Kit keeps background pictures: copies of the user's and the ones it ships.
 pub fn dir() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Kit/backdrops"))
+    Some(crate::settings::path()?.parent()?.join("backdrops"))
 }
 
 /// The picture `theme` comes with, if any.
@@ -153,8 +153,12 @@ fn blurred_path(image: &Path) -> Option<PathBuf> {
     let meta = std::fs::metadata(image).ok()?;
     let mut h = std::hash::DefaultHasher::new();
     (image, meta.len(), meta.modified().ok()).hash(&mut h);
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(format!("Library/Caches/Kit/backdrops/{:016x}.png", h.finish())))
+    let cache = if std::env::var_os("KIT_SETTINGS").is_some() {
+        crate::settings::path()?.parent()?.join("cache/backdrops")
+    } else {
+        PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches").join(crate::launch::app_name()).join("backdrops")
+    };
+    Some(cache.join(format!("{:016x}.png", h.finish())))
 }
 
 fn make_blurred(src: &Path, out: &Path) -> anyhow::Result<()> {

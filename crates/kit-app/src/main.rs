@@ -284,7 +284,7 @@ pub fn open_project(project: project::Project, cx: &mut App) {
 }
 
 fn open_main_window(project: project::Project, req: launch::Request, cx: &mut App) {
-    let title = format!("Kit — {}", project.name);
+    let title = format!("{} — {}", launch::app_name(), project.name);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
         // Unified toolbar: the app draws the title bar and owns dragging; traffic lights are

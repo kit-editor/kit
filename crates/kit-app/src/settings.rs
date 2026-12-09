@@ -211,7 +211,7 @@ pub fn path() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/Kit/settings.json"))
+    Some(PathBuf::from(home).join("Library/Application Support").join(crate::launch::app_name()).join("settings.json"))
 }
 
 impl Settings {

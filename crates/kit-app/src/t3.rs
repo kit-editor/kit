@@ -146,6 +146,9 @@ fn binary() -> PathBuf {
     if let Some(t3) = std::env::var_os("KIT_T3") {
         return PathBuf::from(t3);
     }
+    if crate::launch::dev_mode() {
+        return PathBuf::from("/usr/bin/false");
+    }
     std::env::var_os("HOME")
         .map(|home| PathBuf::from(home).join(".t3/bin/t3"))
         .filter(|p| p.is_file())

@@ -1,7 +1,4 @@
 #!/bin/sh
-# Development launcher: open a folder or file[:line] in target/release/Kit.app (Dock icon
-# included). The installed command is `kit` (scripts/install.sh).
+# Backward-compatible development launcher. The installed command is `kit`.
 set -eu
-APP="$(cd "$(dirname "$0")/.." && pwd)/target/release/Kit.app"
-[ -d "$APP" ] || "$(dirname "$0")/bundle.sh" >/dev/null
-exec "$APP/Contents/MacOS/kit" "${@:-.}"
+exec "$(dirname "$0")/dev.sh" "$@"

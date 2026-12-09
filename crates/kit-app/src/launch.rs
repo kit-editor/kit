@@ -116,9 +116,24 @@ fn support_dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Kit"))
 }
 
+/// Dev is a separate bundle and process, even when launched directly from Finder.
+pub fn dev_mode() -> bool {
+    std::env::var_os("KIT_DEV").is_some() || std::env::current_exe().ok()
+        .is_some_and(|exe| is_dev_executable(&exe))
+}
+
+fn is_dev_executable(exe: &Path) -> bool {
+    exe.file_name().is_some_and(|name| name == "kit-dev")
+}
+
+pub fn app_name() -> &'static str {
+    if dev_mode() { "Kit Dev" } else { "Kit" }
+}
+
 /// Only the installed app (an executable inside `Kit.app`) takes part, so development
 /// builds never hand their files to it.
 pub fn socket_path() -> Option<PathBuf> {
+    if dev_mode() { return None; }
     if let Some(p) = std::env::var_os("KIT_SOCKET") {
         return Some(PathBuf::from(p));
     }
@@ -128,6 +143,8 @@ pub fn socket_path() -> Option<PathBuf> {
 
 /// `…/Kit.app` when running from the bundle.
 pub fn bundle_path() -> Option<PathBuf> {
+    // Do not forward to or update the installed Kit from the development bundle.
+    if dev_mode() { return None; }
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)
 }
@@ -177,6 +194,35 @@ pub fn remove_socket() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn development_has_separate_data_and_no_installed_socket() {
+        assert!(is_dev_executable(Path::new("/tmp/Kit Dev.app/Contents/MacOS/kit-dev")));
+        assert!(!is_dev_executable(Path::new("/Applications/Kit.app/Contents/MacOS/kit")));
+        if std::env::var_os("KIT_TEST_DEV_CHILD").is_some() {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let data = home.join("Library/Application Support/Kit Dev");
+            assert_eq!(app_name(), "Kit Dev");
+            assert!(socket_path().is_none());
+            assert!(bundle_path().is_none());
+            assert_eq!(crate::settings::path(), Some(data.join("settings.json")));
+            assert_eq!(crate::themes::user_dir(), Some(data.join("themes")));
+            assert_eq!(crate::backdrop::dir(), Some(data.join("backdrops")));
+            return;
+        }
+        // Child process: no environment mutation in the parallel test runner.
+        let home = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("KIT_TEST_DEV_CHILD", "1")
+            .env("KIT_DEV", "1")
+            .env("HOME", home.path())
+            .env_remove("KIT_SETTINGS")
+            .env("KIT_SOCKET", home.path().join("installed.sock"))
+            .args(["--exact", "launch::tests::development_has_separate_data_and_no_installed_socket", "--nocapture"])
+            .output().unwrap();
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    }
 
     fn parse(args: &[&str], cwd: &Path) -> Request {
         parse_args(args.iter().map(|s| s.to_string()), cwd)

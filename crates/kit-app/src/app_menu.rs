@@ -27,7 +27,7 @@ pub fn init(cx: &mut App) {
 
 pub fn set_menus(cx: &App) {
     cx.set_menus([
-        Menu::new("Kit").items([
+        Menu::new(launch::app_name()).items([
             MenuItem::action(t("About Kit"), AboutKit),
             MenuItem::separator(),
             MenuItem::action(t("Quit Kit"), ExitKit),
@@ -108,7 +108,7 @@ impl Render for About {
             .child(h_flex().gap_2()
                 .child(img(crate::KIT_ICON_ASSET).size(px(52.)).flex_none().object_fit(ObjectFit::Contain))
                 .child(v_flex().gap_0()
-                    .child(div().text_xl().line_height(relative(1.05)).font_weight(FontWeight::MEDIUM).child("Kit"))
+                    .child(div().text_xl().line_height(relative(1.05)).font_weight(FontWeight::MEDIUM).child(launch::app_name()))
                     .child(div().text_sm().line_height(relative(1.1)).text_color(theme.muted_foreground).child(env!("CARGO_PKG_VERSION")))))
             .child(Link::new("github").href(GITHUB).text_sm().child("github.com/kit-editor/kit"))
     }
