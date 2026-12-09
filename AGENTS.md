@@ -13,3 +13,5 @@
 - For a release, increment `[workspace.package].version` in the root `Cargo.toml` using semantic versioning (normally the patch version, e.g. `0.1.1` → `0.1.2`). All workspace crates inherit this version. Update `Cargo.lock` with `cargo check -p kit-app` and run `cargo test --locked --workspace --exclude kotlin-grammar-check`.
 - Commit the version and lockfile to `main`, push `main`, then create an annotated Git **tag** `vX.Y.Z` at that commit, matching the Cargo version exactly, and push that tag. Never create a release branch named `vX.Y.Z` or move an existing published tag.
 - GitHub Actions builds, signs, notarizes and publishes releases only when a stable version tag is pushed. Ordinary pushes to `main` do not trigger a build or release. The workflow can also be started manually to obtain build artifacts.
+- GitHub Actions builds only macOS Apple Silicon (`arm64`); do not add Intel (`x86_64`) release builds.
+- Publish both the signed, notarized `Kit-macos-arm64.dmg` for first-time installation and the signed, notarized `Kit-macos-arm64.zip` for in-app updates. Keep the GitHub repository private.

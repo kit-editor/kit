@@ -99,10 +99,21 @@ target/release/kit-probe <repo>            # REPL: class Foo · file foo · impl
 ## Builds, releases en updates (macOS)
 
 De workflow [Build Kit](.github/workflows/build.yml) test en bundelt Kit op GitHub Actions voor
-Apple Silicon (`arm64`) en Intel (`x86_64`). Gewone pushes naar `main` starten geen workflow.
+Apple Silicon (`arm64`). Gewone pushes naar `main` starten geen workflow.
 Een stabiele tag `vX.Y.Z` op `main` maakt pas na succesvolle tests, Developer ID-signing en
-Apple-notarisatie een GitHub Release met `Kit-macos-arm64.zip` en `Kit-macos-x86_64.zip`.
+Apple-notarisatie een GitHub Release met `Kit-macos-arm64.dmg` (installatie) en
+`Kit-macos-arm64.zip` (automatische updates).
 Een ontwikkelbuild kan handmatig via Actions worden gestart en wordt niet als update aangeboden.
+
+### Installeren zonder broncode of ontwikkeltools
+
+Open [de laatste release](https://github.com/kit-editor/kit/releases/latest) en download
+`Kit-macos-arm64.dmg` (Apple Silicon, macOS 13 of nieuwer). Omdat de repository privé is, moet je
+bij GitHub aangemeld zijn met leestoegang. Open de DMG, sleep Kit naar Applications en werp de
+schijfkopie uit. Start Kit vanuit Applications; Rust, Git en een clone van de repository zijn
+niet nodig voor de installatie. De app en de DMG zijn ondertekend en door Apple genotariseerd.
+De ZIP blijft beschikbaar voor Kit's automatische updater en als alternatief voor handmatige
+installatie. De optionele `kit`/`trae`-terminalcommando's worden niet door de DMG geïnstalleerd.
 
 ### Eenmalige configuratie door een repo-admin
 
@@ -131,8 +142,8 @@ publiceert de workflow geen release. De API-key en certificaat mogen nooit in Gi
 2. Maak een tag met exact die versie, bijvoorbeeld `git tag -a v0.1.2 -m 'Kit 0.1.2'`, en push
    die tag met `git push origin v0.1.2`.
 3. Controleer [Actions](https://github.com/kit-editor/kit/actions) en [Releases](https://github.com/kit-editor/kit/releases).
-   De eerste **ondertekende** Kit-versie moet handmatig eenmaal geïnstalleerd worden (uitpakken en
-   `Kit.app` in `/Applications` plaatsen). Lokale unsigned builds hebben geen vertrouwde team-ID
+   De eerste **ondertekende** Kit-versie moet handmatig eenmaal geïnstalleerd worden (DMG openen en
+   `Kit.app` naar `/Applications` slepen). Lokale unsigned builds hebben geen vertrouwde team-ID
    en zullen een automatische installatie weigeren; de updatecontrole werkt wel.
 
 ### Hoe Kit updates vindt

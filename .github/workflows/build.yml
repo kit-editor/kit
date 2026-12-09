@@ -10,16 +10,8 @@ permissions:
 
 jobs:
   build:
-    name: macOS (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
+    name: macOS (arm64)
+    runs-on: macos-15
     env:
       KIT_UPDATE_TEAM_ID: ${{ vars.MACOS_TEAM_ID }}
       MACOSX_DEPLOYMENT_TARGET: '13.0'
@@ -30,7 +22,7 @@ jobs:
       - name: Check release tag and architecture
         shell: bash
         run: |
-          test "$(uname -m)" = '${{ matrix.arch }}'
+          test "$(uname -m)" = 'arm64'
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             git merge-base --is-ancestor "$GITHUB_SHA" origin/main
             version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -52,15 +44,15 @@ jobs:
           MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
           MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
-        run: scripts/sign-macos.sh target/release/Kit.app
+        run: scripts/sign-macos.sh target/release/Kit.app dist/Kit-macos-arm64.dmg
       - name: Package app
         run: |
           mkdir -p dist
-          ditto -c -k --keepParent target/release/Kit.app "dist/Kit-macos-${{ matrix.arch }}.zip"
+          ditto -c -k --keepParent target/release/Kit.app dist/Kit-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: Kit-macos-${{ matrix.arch }}
-          path: dist/Kit-macos-${{ matrix.arch }}.zip
+          name: Kit-macos-arm64
+          path: dist/Kit-macos-arm64.*
           if-no-files-found: error
 
   release:
@@ -73,11 +65,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: Kit-macos-arm64
           path: dist
-          merge-multiple: true
       - name: Publish verified build artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          test -s dist/Kit-macos-arm64.zip
+          test -s dist/Kit-macos-arm64.dmg
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            dist/Kit-macos-arm64.zip dist/Kit-macos-x86_64.zip
+            dist/Kit-macos-arm64.dmg dist/Kit-macos-arm64.zip

@@ -3,6 +3,7 @@
 # ephemeral GitHub Actions runner; no signing credentials are stored in the repository.
 set -euo pipefail
 APP=${1:?Pass the Kit.app bundle}
+DMG=${2:-}
 : "${KIT_UPDATE_TEAM_ID:?Set the Apple Developer Team ID}"
 : "${MACOS_SIGNING_IDENTITY:?Set the Developer ID Application signing identity}"
 : "${MACOS_CERTIFICATE_P12:?Set the base64-encoded Developer ID p12}"
@@ -48,3 +49,15 @@ xcrun notarytool submit "$tmp/Kit.zip" --key "$tmp/notary.p8" --key-id "$MACOS_N
 xcrun stapler staple "$APP"
 xcrun stapler validate "$APP"
 spctl --assess --type execute "$APP"
+
+if [[ -n "$DMG" ]]; then
+  # Keep the app separately stapled for the updater's ZIP. The installer itself
+  # is a second signed and notarized distribution container.
+  "$(dirname "$0")/create-dmg.sh" "$APP" "$DMG"
+  codesign --force --timestamp --keychain "$keychain" --sign "$MACOS_SIGNING_IDENTITY" "$DMG"
+  codesign --verify --strict "$DMG"
+  xcrun notarytool submit "$DMG" --key "$tmp/notary.p8" --key-id "$MACOS_NOTARY_KEY_ID" --issuer "$MACOS_NOTARY_ISSUER_ID" --wait
+  xcrun stapler staple "$DMG"
+  xcrun stapler validate "$DMG"
+  spctl --assess --type open --context context:primary-signature "$DMG"
+fi
