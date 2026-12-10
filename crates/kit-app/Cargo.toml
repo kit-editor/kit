@@ -1,6 +1,6 @@
 [package]
 name = "kit-app"
-description = "Kit: fast native code browser for Kotlin, Java, TypeScript and Vue"
+description = "Kit: fast native code browser for Kotlin, Java, C#, TypeScript and Vue"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -16,6 +16,7 @@ globset = "0.4"
 regex = "1"
 notify = "9"
 futures = "0.3"
+tree-sitter-c-sharp.workspace = true
 lsp-types.workspace = true
 anyhow.workspace = true
 chrono = "0.4"
@@ -27,11 +28,19 @@ mimalloc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+dirs = "6"
+dunce = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 libc = "0.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSMenu", "NSResponder"] }
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2"
+
+[build-dependencies]
+embed-resource = "3"
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

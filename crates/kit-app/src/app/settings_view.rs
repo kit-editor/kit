@@ -16,25 +16,6 @@ pub enum SettingsPage {
 
 const CONTENT_MAX_W: Pixels = px(728.);
 
-const SHORTCUTS: &[(&str, &str)] = &[
-    (n("Go to class"), "⌘O  ·  ⌘N"),
-    (n("Go to file"), "⌘⇧O  ·  ⌘⇧N"),
-    (n("Go to symbol"), "⌥⌘O"),
-    (n("Recent files"), "⌘E  ·  ⌘⇧E"),
-    (n("Go to definition"), n("⌘B  ·  ⌘-click")),
-    (n("Implementations"), "⌥⌘B"),
-    (n("Find usages"), "⌥F7"),
-    (n("Copy absolute path"), "⇧⌘C"),
-    (n("Back / forward"), n("⌘[  ·  ⌘]  ·  mouse buttons")),
-    (n("Expand selected"), "⌘+"),
-    (n("Collapse all"), "⌘-"),
-    (n("Close tab"), n("⌘W  ·  middle click")),
-    (n("Next / previous tab"), "⌘⇧]  ·  ⌘⇧["),
-    (n("Results panel"), "⌘3"),
-    (n("Settings"), "⌘,"),
-    (n("Close panel or settings"), "esc"),
-];
-
 impl KitApp {
     pub(super) fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.show_settings(true, window, cx);
@@ -140,7 +121,7 @@ impl KitApp {
         v_flex()
             .size_full()
             .bg(theme.background)
-            .child(self.drag_region("settings-bar").h(TOOLBAR_H).w_full().flex_none().flex().items_center().children(nav))
+            .when(cfg!(target_os = "macos") || nav.is_some(), |view| view.child(self.drag_region("settings-bar").h(TOOLBAR_H).w_full().flex_none().flex().items_center().children(nav)))
             .child(div().id("settings-scroll").flex_1().overflow_y_scroll()
                 .child(div().w_full().flex().justify_center().px_8().pb_16().child(div().w_full().max_w(CONTENT_MAX_W).child(page))))
     }
@@ -183,7 +164,8 @@ impl KitApp {
             .overflow_hidden()
             .bg(theme.sidebar)
             .children(crate::backdrop::glass(point(px(0.), px(0.)), window, cx))
-            .child(self.drag_region("settings-nav-bar").h(TOOLBAR_H).w_full().flex_none())
+            .when(cfg!(target_os = "macos"), |d| d.child(self.drag_region("settings-nav-bar").h(TOOLBAR_H).w_full().flex_none()))
+            .when(!cfg!(target_os = "macos"), |d| d.pt_4())
             .child(div().px_4().pb_3().text_lg().font_weight(FontWeight::SEMIBOLD).child(t("Settings")))
             .child(
                 v_flex()
@@ -407,10 +389,10 @@ impl KitApp {
                         this.shortcut_recorder = None;
                         this.shortcut_notice = None;
                     } else if !(key.modifiers.platform || key.modifiers.control || key.modifiers.alt) {
-                        this.shortcut_notice = Some(t("Use ⌘, ⌃ or ⌥ in your combination."));
+                        this.shortcut_notice = Some(if cfg!(target_os = "macos") { t("Use ⌘, ⌃ or ⌥ in your combination.") } else { t("Use Ctrl or Alt in your combination.") });
                     } else if cx.key_bindings().borrow().all_bindings_for_input(std::slice::from_ref(key))
                         .iter().any(|b| !b.action().as_any().is::<ToggleSidebar>())
-                        && !key.should_match(&KeybindingKeystroke::from_keystroke(Keystroke::parse("cmd-s").unwrap()))
+                        && !key.should_match(&KeybindingKeystroke::from_keystroke(Keystroke::parse(shortcuts::DEFAULT_SIDEBAR).unwrap()))
                     {
                         this.shortcut_notice = Some(t("This combination is already in use."));
                     } else {
@@ -442,9 +424,9 @@ impl KitApp {
             .on_click(cx.listener(|this, _, window, cx| this.record_sidebar_shortcut(window, cx)));
         let note = self.shortcut_notice.unwrap_or(if recording { t("Esc to cancel") } else { t("Click to change the combination") });
         let mut list = v_flex().child(Self::row(t("Sidebar"), note, change, cx));
-        for (label, keys) in SHORTCUTS {
+        for shortcut in shortcuts::ALL {
             list = list.child(Self::row(
-                t(label),
+                t(shortcut.name),
                 "",
                 div()
                     .px_2()
@@ -453,12 +435,12 @@ impl KitApp {
                     .bg(theme.muted)
                     .text_sm()
                     .font_family(theme.mono_font_family.clone())
-                    .child(t(keys)),
+                    .child(shortcut.description()),
                 cx,
             ));
         }
         v_flex()
-            .child(Self::page_header(t("Shortcuts"), t("Key combinations for Kit on macOS"), cx))
+            .child(Self::page_header(t("Shortcuts"), t("Navigate, search and switch tabs"), cx))
             .child(list)
     }
 }

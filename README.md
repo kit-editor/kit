@@ -5,7 +5,7 @@
 
 *Kotlin · index · TypeScript*
 
-**Een snelle, native code-browser om agent-werk te lezen, te navigeren en te reviewen.** Voor Kotlin/Java, TypeScript/Vue en HTML/CSS, zonder JVM en zonder Electron.
+**Een snelle, native code-browser om agent-werk te lezen, te navigeren en te reviewen.** Voor Kotlin/Java, C#, TypeScript/Vue en HTML/CSS, zonder JVM en zonder Electron.
 
 > Status: spike. Onderzoek: [docs/research.md](docs/research.md) · beslissingen: [docs/decisions.md](docs/decisions.md) · eerste meting: [docs/spike-01-index.md](docs/spike-01-index.md).
 
@@ -17,7 +17,7 @@ AI-agents (Claude Code, Codex, T3 Code) schrijven steeds meer van onze code. Wat
 
 1. Weinig geheugen, snel
 2. Zeer snelle, responsieve UI
-3. Kotlin/Java, TypeScript/Vue, HTML/CSS
+3. Kotlin/Java, C#, TypeScript/Vue, HTML/CSS
 4. Syntax highlighting voor die talen
 5. Doorklikken: classes, functies, interface → implementaties
 6. Editing niet nodig (read-only)
@@ -33,6 +33,8 @@ AI-agents (Claude Code, Codex, T3 Code) schrijven steeds meer van onze code. Wat
 Rust · GPUI + GPUI Kit · tree-sitter + eigen resolver · optionele SCIP-index (CI) · tsgo voor TS · nucleo / ripgrep-libs · git CLI/gix · lokale MCP-server voor agents.
 
 ## Kit starten
+
+### macOS
 
 ```sh
 scripts/install.sh --t3 trae   # /Applications/Kit.app + `kit` (en `trae`, zie hieronder)
@@ -65,29 +67,46 @@ wijzigt de versie in `Cargo.toml` niet en maakt geen release.
 staat. `install.sh --t3 trae` zet een `trae`-commando dat Kit opent, dus Kit staat in T3 als
 "Trae". T3 roept het aan als `trae --goto pad:regel:kolom` of `trae --new-window map`.
 
-Kies **Instellingen → Projecten → Workspaces → Open bij opstarten** om je workspace vanuit Finder of het Dock te openen. Zonder standaardworkspace vraagt Kit om een map. Vanuit de terminal opent `kit` de huidige map en `kit <pad>` het opgegeven pad.
+### Windows
+
+Vanuit de broncode heb je Rust (MSVC), de Visual Studio C++ Build Tools en de Windows SDK met `fxc.exe` nodig. Voer in PowerShell vanuit de projectmap uit:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\install.ps1
+```
+
+Open **Kit** vanuit Start en kies een map in Verkenner. Het programma staat in `%LOCALAPPDATA%\Programs\Kit\kit.exe`. Je kunt de gebouwde `target\release\kit.exe` ook rechtstreeks starten. Voor ontwikkeling opent `cargo run --locked -p kit-app -- .` de huidige map.
+
+### Projecten en navigatie
+
+In **Instellingen → Projecten → Map toevoegen…** kies je een repository of een bovenliggende map. De gevonden repositories zijn daarna beschikbaar bij **Nieuwe workspace**. Met **Open bij opstarten** opent Kit die workspace vanuit Finder, het Dock of het Windows-Startmenu. Zonder standaardworkspace toont Kit de mapkiezer. Vanuit de macOS-terminal opent `kit` de huidige map.
+
+Kit toont ook C#-bestanden uit .NET- en Unity-projecten. Je kunt `.cs`-bestanden openen, naar een klasse of methode zoeken en vanuit de code naar een geïndexeerde definitie springen.
+
+Er draait één Kit per installatie, met een venster per project. Een volgende aanroep met een bestand opent het in het bijbehorende projectvenster. Kit kijkt eerst naar open vensters, dan naar geconfigureerde workspaces en daarna naar de git-repo van het bestand.
 
 Gewone bestanden en Git-diffs openen in dezelfde tabstrip (max. 10 van elk; de langst niet bekeken tab van die soort sluit eerst). Een Git-diff heet `Change: bestandsnaam`. Wisselen tussen Workspace en Versiebeheer verandert alleen de zijbalk, niet het actieve bestand of de open tabs. Per tab blijven scrollpositie en cursor bewaard. Imports staan standaard ingeklapt (klik op › of `…` om ze te openen).
 
-| Toets | Actie |
-|---|---|
-| ⌘O / ⌘N | ga naar class |
-| ⌘⇧O / ⌘⇧N | ga naar bestand |
-| ⌥⌘O | ga naar symbool |
-| ⌘E / ⌘⇧E | recente bestanden |
-| ⌘-klik / ⌘B | ga naar definitie (op een declaratie: usages); ⌘-klik werkt ook in een diff van Versiebeheer, aan beide kanten |
-| ⌥⌘B | implementaties / overrides |
-| ⌥F7 | find usages |
-| ⌘[ / ⌘] (of ⌥⌘← / ⌥⌘→, of de terug/vooruit-knoppen van je muis) | terug / vooruit |
-| ⌘W / middelklik | tab sluiten |
-| rechtsklik op een tab | sluiten, andere tabs, alle tabs, tabs links of rechts sluiten (sleep een tab om de volgorde te wijzigen) |
-| ⌘⇧] / ⌘⇧[ (of ⌃→ / ⌃←) | volgende / vorige tab |
-| ⌘S | zijbalk aan/uit (aanpasbaar bij Instellingen → Sneltoetsen) |
-| ⌘3 | resultatenpaneel aan/uit |
-| ⌘⇧A (of de knop bij een selectie, of rechtsklik → Opmerking) | opmerking op de regel of selectie, ook in een diff van Versiebeheer |
-| ⌘4 | reviewpaneel aan/uit |
-| ⌘, (of het tandwiel linksonder) | instellingen |
-| esc | instellingen of resultatenpaneel sluiten |
+| Actie | macOS | Windows |
+|---|---|---|
+| Ga naar class | ⌘O / ⌘N | Ctrl+O / Ctrl+N |
+| Ga naar bestand | ⌘⇧O / ⌘⇧N | Ctrl+Shift+O / Ctrl+Shift+N |
+| Ga naar symbool | ⌥⌘O | Ctrl+Alt+O |
+| Recente bestanden | ⌘E / ⌘⇧E | Ctrl+E / Ctrl+Shift+E |
+| Ga naar definitie (op een declaratie: usages); de klik werkt ook in een diff van Versiebeheer, aan beide kanten | ⌘-klik / ⌘B | Ctrl-klik / Ctrl+B |
+| Implementaties / overrides | ⌥⌘B | Ctrl+Alt+B |
+| Find usages | ⌥F7 | Alt+F7 |
+| Terug / vooruit | ⌘[ / ⌘] of ⌥⌘← / ⌥⌘→ | Alt+← / Alt+→ of Ctrl+[ / Ctrl+] |
+| Tab sluiten | ⌘W / middelklik | Ctrl+W / middelklik |
+| Volgende / vorige tab | ⌘⇧] / ⌘⇧[ of ⌃→ / ⌃← | Ctrl+Tab / Ctrl+Shift+Tab |
+| Zijbalk aan/uit (aanpasbaar bij Instellingen → Sneltoetsen) | ⌘S | Ctrl+S |
+| Resultatenpaneel aan/uit | ⌘3 | Ctrl+3 |
+| Opmerking op regel of selectie (ook via de selectieknop of rechtsklik), ook in een diff van Versiebeheer | ⌘⇧A | Ctrl+Shift+A |
+| Reviewpaneel aan/uit | ⌘4 | Ctrl+4 |
+| Instellingen | ⌘, | Ctrl+, |
+| Instellingen of resultatenpaneel sluiten | Esc | Esc |
+
+Rechtsklik op een tab om die, andere tabs, alle tabs of tabs links of rechts te sluiten; sleep een tab om de volgorde te wijzigen. De muisknoppen voor terug en vooruit werken op beide platforms. Kit bewaart gebruikersgegevens op macOS in `~/Library/Application Support/Kit` en op Windows in `%APPDATA%\Kit`. In `settings.json` staan instellingen en workspaces, in `recent-files.json` de laatste 200 bestandspaden en in `reviews/` per project de opmerkingen en wat je ervan naar T3 stuurde. **Recente bestanden** toont de bestanden uit de huidige projectindex.
 
 Open **Processes** in het onderpaneel voor de lokale, luisterende TCP-processen van de workspace. Kit koppelt de werkdirectory aan de repo en checkout (ook gelinkte Git-worktrees) en toont de poorten, PID en agentherkomst. Herkenbare services zoals Vite-modules, Java-applicaties en Gradle-processen krijgen een eigen naam. Je kunt filteren op repo, branch, runtime, poort, PID of threadnaam, en groeperen per repository (standaard) of agentthread. De inklapbare groepen tonen het aantal processen en hun opgetelde geheugengebruik. Per proces toont Kit de actuele fysieke geheugenfootprint in KB/MB/GB, zoals macOS Activity Monitor (— als de meting niet beschikbaar is). De lijst ververst automatisch zolang de tab openstaat. Een groene indicator bevestigt de projectkoppeling, niet de applicatiegezondheid; oranje betekent een mogelijke koppeling. Een herkende T3-thread is klikbaar, ook als die bij een ander project hoort of al klaar is. Voor een herkende zelfstandige Codex-sessie opent de thread-ID de Codex-app; je kunt de ID ook kopiëren.
 

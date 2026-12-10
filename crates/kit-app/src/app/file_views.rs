@@ -291,7 +291,7 @@ impl KitApp {
 
     fn reveal_current_file(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.workspace_current().zip(self.index()).map(|(file, index)| {
-            SharedString::from(index.files[file as usize].path.to_string_lossy().into_owned())
+            SharedString::from(crate::tree::path_id(&index.files[file as usize].path))
         }) else { return false; };
         self.reveal_sidebar_item(&id, ScrollStrategy::Center, cx)
     }

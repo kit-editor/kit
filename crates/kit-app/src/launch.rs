@@ -6,8 +6,11 @@
 //! Unix socket (a window per project) and exits.
 
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -51,7 +54,7 @@ fn split_position(spec: &str) -> (String, Option<u32>, Option<u32>) {
 fn absolute(path: &str, cwd: &Path) -> PathBuf {
     let p = Path::new(path);
     let p = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
-    p.canonicalize().unwrap_or(p)
+    dunce::canonicalize(&p).unwrap_or(p)
 }
 
 pub fn parse_args(args: impl IntoIterator<Item = String>, cwd: &Path) -> Request {
@@ -90,11 +93,12 @@ pub fn parse_args(args: impl IntoIterator<Item = String>, cwd: &Path) -> Request
 
 /// An argument-less development launch should behave like opening the app from
 /// the Dock: leave the request empty so the configured startup workspace wins.
-/// The installed terminal command still defaults to its working directory.
+/// The installed terminal command still defaults to its working directory. Explorer
+/// and Start don't supply a project directory, so on Windows that never applies.
 pub fn startup_request(args: impl IntoIterator<Item = String>, cwd: &Path, development: bool) -> Request {
     let mut req = parse_args(args, cwd);
-    if !development && req.is_empty() && cwd.parent().is_some() {
-        req.target = Some(cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned()));
+    if !development && !cfg!(windows) && req.is_empty() && cwd.parent().is_some() {
+        req.target = Some(dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned()));
     }
     req
 }
@@ -123,10 +127,6 @@ fn deepest_containing(roots: &[PathBuf], path: &Path) -> Option<PathBuf> {
 
 // ── single instance ────────────────────────────────────────────────────────────
 
-fn support_dir() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Kit"))
-}
-
 /// Dev is a separate bundle and process, even when launched directly from Finder.
 pub fn dev_mode() -> bool {
     std::env::var_os("KIT_DEV").is_some() || std::env::current_exe().ok()
@@ -134,22 +134,32 @@ pub fn dev_mode() -> bool {
 }
 
 fn is_dev_executable(exe: &Path) -> bool {
-    exe.file_name().is_some_and(|name| name == "kit-dev")
+    exe.file_stem().is_some_and(|name| name == "kit-dev")
 }
 
 pub fn app_name() -> &'static str {
     if dev_mode() { "Kit Dev" } else { "Kit" }
 }
 
-/// Only the installed app (an executable inside `Kit.app`) takes part, so development
-/// builds never hand their files to it.
+/// A macOS bundle has one instance; Windows keeps each copy of kit.exe independent.
+/// Development builds never hand their files to the installed app.
 pub fn socket_path() -> Option<PathBuf> {
     if dev_mode() { return None; }
     if let Some(p) = std::env::var_os("KIT_SOCKET") {
         return Some(PathBuf::from(p));
     }
-    bundle_path()?;
-    Some(support_dir()?.join("kit.sock"))
+    #[cfg(windows)]
+    {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        std::env::current_exe().ok()?.hash(&mut hash);
+        Some(std::env::temp_dir().join(format!("kit-{:016x}.sock", hash.finish())))
+    }
+    #[cfg(not(windows))]
+    {
+        bundle_path()?;
+        Some(crate::settings::support_dir()?.join("kit.sock"))
+    }
 }
 
 /// `…/Kit.app` when running from the bundle.
@@ -160,34 +170,67 @@ pub fn bundle_path() -> Option<PathBuf> {
     exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)
 }
 
-/// Hand `req` to a running Kit. False if none answers (a stale socket is removed).
-pub fn forward(req: &Request) -> bool {
-    let Some(path) = socket_path() else { return false };
-    let Ok(mut stream) = UnixStream::connect(&path) else {
-        _ = std::fs::remove_file(&path);
-        return false;
-    };
-    _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let Ok(json) = serde_json::to_string(req) else { return false };
-    if writeln!(stream, "{json}").is_err() {
-        return false;
-    }
+fn forward(req: &Request, mut stream: UnixStream) -> io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    writeln!(stream, "{}", serde_json::to_string(req)?)?;
     let mut reply = String::new();
-    BufReader::new(stream).read_line(&mut reply).is_ok() && reply.trim() == "ok"
+    BufReader::new(stream).read_line(&mut reply)?;
+    if reply.trim() != "ok" {
+        return Err(io::Error::other("Kit did not acknowledge the request"));
+    }
+    Ok(())
 }
 
-pub fn listen() -> Option<UnixListener> {
-    let path = socket_path()?;
+#[cfg(target_os = "macos")]
+pub fn forward_to_bundle(req: &Request) -> bool {
+    socket_path().and_then(|path| UnixStream::connect(path).ok()).is_some_and(|stream| forward(req, stream).is_ok())
+}
+
+pub enum Instance {
+    Forwarded,
+    New(Option<UnixListener>),
+}
+
+pub fn instance(req: &Request) -> io::Result<Instance> {
+    let Some(path) = socket_path() else { return Ok(Instance::New(None)) };
     if let Some(dir) = path.parent() {
-        _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir)?;
     }
-    _ = std::fs::remove_file(&path);
-    UnixListener::bind(&path).ok()
+    // Two simultaneous starts must agree on who serves the socket, including when
+    // a previous process left a stale socket behind. The guard covers just startup.
+    let guard = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(path.with_added_extension("lock"))?;
+    guard.lock()?;
+    match UnixStream::connect(&path) {
+        Ok(stream) => {
+            forward(req, stream)?;
+            return Ok(Instance::Forwarded);
+        }
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused && is_socket_file(&path) => std::fs::remove_file(&path)?,
+        Err(_) => {}
+    }
+    Ok(Instance::New(Some(UnixListener::bind(path)?)))
+}
+
+fn is_socket_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        meta.file_type().is_socket()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Windows stores AF_UNIX sockets as non-symlink reparse points.
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 && !meta.file_type().is_symlink()
+    }
 }
 
 /// Block for the next request on `listener` (run on a background thread).
 pub fn accept(listener: &UnixListener) -> Option<Request> {
     let (stream, _) = listener.accept().ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
     let mut line = String::new();
     let mut reader = BufReader::new(&stream);
     reader.read_line(&mut line).ok()?;
@@ -207,6 +250,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn development_has_separate_data_and_no_installed_socket() {
         assert!(is_dev_executable(Path::new("/tmp/Kit Dev.app/Contents/MacOS/kit-dev")));
         assert!(!is_dev_executable(Path::new("/Applications/Kit.app/Contents/MacOS/kit")));
@@ -245,8 +289,8 @@ mod tests {
         let file = tmp.join("src/A.kt");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "class A\n").unwrap();
-        let tmp = tmp.canonicalize().unwrap();
-        let file = file.canonicalize().unwrap();
+        let tmp = dunce::canonicalize(tmp).unwrap();
+        let file = dunce::canonicalize(file).unwrap();
 
         // T3 / VS Code style
         let r = parse(&["--goto", &format!("{}:12:5", file.display())], Path::new("/"));
@@ -272,9 +316,11 @@ mod tests {
     #[test]
     fn argumentless_dev_launch_leaves_room_for_the_startup_workspace() {
         let directory = tempfile::tempdir().unwrap();
-        let cwd = directory.path().canonicalize().unwrap();
+        let cwd = dunce::canonicalize(directory.path()).unwrap();
         assert!(startup_request([], &cwd, true).is_empty());
-        assert_eq!(startup_request([], &cwd, false).target, Some(cwd.clone()));
+        if !cfg!(windows) {
+            assert_eq!(startup_request([], &cwd, false).target, Some(cwd.clone()));
+        }
         assert!(startup_request([], Path::new("/"), false).is_empty());
         assert_eq!(startup_request([".".to_owned()], &cwd, true).target, Some(cwd));
     }

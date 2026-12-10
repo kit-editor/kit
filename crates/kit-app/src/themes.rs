@@ -56,7 +56,7 @@ pub struct Catalog {
 impl Global for Catalog {}
 
 pub fn user_dir() -> Option<PathBuf> {
-    Some(crate::settings::path()?.parent()?.join("themes"))
+    Some(crate::settings::support_dir()?.join("themes"))
 }
 
 impl Catalog {

@@ -131,6 +131,7 @@ pub struct KitApp {
     folder_pattern_input: Entity<InputState>,
     folder_pattern_error: Option<&'static str>,
     _folder_pattern_events: Subscription,
+    project_folder_error: Option<String>,
     _appearance: Subscription,
     /// Short-lived message at the bottom of the code view.
     toast: Option<SharedString>,
@@ -143,22 +144,15 @@ pub struct KitApp {
 }
 
 /// Shown when no file is open.
-const EMPTY_HINTS: &[(&str, &str)] = &[
-    (n("Go to class"), "⌘O"),
-    (n("Go to file"), "⌘⇧O"),
-    (n("Recent files"), "⌘E"),
-    (n("Go to definition"), n("⌘B / ⌘-click")),
-    (n("Find usages"), "⌥F7"),
-    (n("Add comment"), "⌘⇧A"),
-    (n("Review"), "⌘4"),
-    (n("Settings"), "⌘,"),
+const EMPTY_HINTS: &[shortcuts::Shortcut] = &[
+    shortcuts::CLASS, shortcuts::FILE, shortcuts::RECENT, shortcuts::DEFINITION, shortcuts::USAGES, shortcuts::ANNOTATE, shortcuts::REVIEW, shortcuts::SETTINGS,
 ];
 
 impl KitApp {
     pub fn new(project: crate::project::Project, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
         settings.apply(window, cx);
-        // "System" follows macOS light/dark switches live.
+        // "System" follows the desktop's light/dark appearance live.
         let appearance = cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
             if this.settings.color_mode == ColorMode::System {
                 this.settings.apply(window, cx);
@@ -268,6 +262,7 @@ impl KitApp {
             folder_pattern_input,
             folder_pattern_error: None,
             _folder_pattern_events: folder_pattern_events,
+            project_folder_error: None,
             _appearance: appearance,
             toast: None,
             _toast_task: Task::ready(()),
@@ -309,14 +304,14 @@ impl KitApp {
         if let Some(index) = self.index().cloned() {
                 self.refresh_commit_dates(cx);
                 self.recent = crate::recent_files::load().iter().filter_map(|path| {
-                    let relative = path.strip_prefix(&index.root).ok()?.to_str()?;
-                    self.tree_files.get(relative).copied().map(FileRef::workspace)
+                    let relative = dunce::simplified(path).strip_prefix(dunce::simplified(&index.root)).ok()?;
+                    self.tree_files.get(crate::tree::path_id(relative).as_str()).copied().map(FileRef::workspace)
                 }).collect();
                 // Development aid: KIT_OPEN=path:line[,path:line…] opens files right after indexing.
                 for spec in std::env::var("KIT_OPEN").unwrap_or_default().split(',') {
                     let Some((path, line)) = spec.rsplit_once(':') else { continue };
                     let Ok(line) = line.parse::<u32>() else { continue };
-                    if let Some(&file) = self.tree_files.get(&SharedString::from(path.to_string())) {
+                    if let Some(&file) = self.tree_files.get(crate::tree::path_id(Path::new(path)).as_str()) {
                         self.jump(Loc { file: FileRef::workspace(file), line: line.saturating_sub(1), col: 0 }, window, cx);
                     }
                 }
@@ -336,7 +331,7 @@ impl KitApp {
             return;
         }
         let Some(path) = req.file() else { return };
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         match self.indexes.find(&path) {
             Some(file) => {
                 let loc = Loc { file, line: req.line.unwrap_or(1).saturating_sub(1), col: req.col.unwrap_or(1).saturating_sub(1) };
@@ -345,7 +340,7 @@ impl KitApp {
             None if self.indexes.building() => self.flash(t("still indexing…"), cx),
             None => {
                 let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                self.flash(tf!("{name} is not in the index (only Kotlin, Java, TS and Vue)", name = name), cx);
+                self.flash(tf!("{name} is not in the project index", name = name), cx);
             }
         }
     }
@@ -972,7 +967,9 @@ impl KitApp {
 
     /// The Resultaten tab of the bottom panel: the last usages or implementations.
     fn results_parts(&self, cx: &mut Context<Self>) -> bottom::TabParts {
-        let empty = Results { title: t("No results yet — ⌥⌘B implementations, ⌥F7 usages").into(), rows: Vec::new(), loading: false, took: None };
+        let title = tf!("No results yet — {implementations} implementations, {usages} usages",
+            implementations = shortcuts::IMPLEMENTATIONS.primary_label(), usages = shortcuts::USAGES.primary_label());
+        let empty = Results { title: title.into(), rows: Vec::new(), loading: false, took: None };
         let r = self.results.as_ref().unwrap_or(&empty);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
@@ -1016,6 +1013,9 @@ impl KitApp {
 
     /// An empty toolbar spot that moves the window (and zooms it on double click).
     fn drag_region(&self, id: &'static str) -> Stateful<Div> {
+        if !cfg!(target_os = "macos") {
+            return div().id(id);
+        }
         let (down, up, moved) = (self.drag_pending.clone(), self.drag_pending.clone(), self.drag_pending.clone());
         div()
             .id(id)
@@ -1036,7 +1036,7 @@ impl KitApp {
     /// Sidebar toggle right of the traffic lights, then back / forward. `spread` (in the
     /// sidebar) pushes back / forward to its right edge, like Codex.
     fn render_nav_buttons(&self, spread: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let lights = if window.is_fullscreen() { px(6.) } else { TRAFFIC_LIGHTS_W };
+        let lights = if cfg!(target_os = "macos") && !window.is_fullscreen() { TRAFFIC_LIGHTS_W } else { px(6.) };
         h_flex()
             .when(spread, |d| d.flex_1().pr_2())
             .when(!spread, |d| d.flex_none())
@@ -1179,7 +1179,7 @@ impl KitApp {
         let top = self.indexes.label(f.ix).cloned().unwrap_or(project.into());
         let mut out: Vec<(AnyElement, SharedString, Option<SharedString>)> = vec![(folder(cx), top, None)];
         let Some(index) = self.indexes.get(f.ix) else { return out };
-        let path = index.files[f.id as usize].path.to_string_lossy().to_string();
+        let path = crate::tree::path_id(&index.files[f.id as usize].path);
         let parts: Vec<&str> = path.split('/').collect();
         // The tree row for the first `k` path parts: collapsed chains (a/b/c, x.y.z) are one
         // row keyed by their last folder, so take the first existing row at or below it.
@@ -1211,7 +1211,7 @@ impl KitApp {
             .current()
             .filter(|f| f.ix == WORKSPACE)
             .zip(self.index())
-            .map(|(f, index)| index.files[f.id as usize].path.to_string_lossy().to_string().into());
+            .map(|(f, index)| crate::tree::path_id(&index.files[f.id as usize].path).into());
         if let Some(id) = id {
             if id.starts_with("dir:") && self.file_view != file_views::FileView::Project {
                 self.set_file_view(file_views::FileView::Project, cx);
@@ -1247,12 +1247,12 @@ impl KitApp {
             (None, _) => t("indexing…").into(),
         };
         let mut hints = v_flex().gap_2();
-        for (label, keys) in EMPTY_HINTS {
+        for shortcut in EMPTY_HINTS {
             hints = hints.child(
                 h_flex()
                     .gap_6()
-                    .child(div().w(px(160.)).text_right().text_color(muted).child(t(label)))
-                    .child(div().font_family(theme.mono_font_family.clone()).child(t(keys))),
+                    .child(div().w(px(160.)).text_right().text_color(muted).child(t(shortcut.name)))
+                    .child(div().font_family(theme.mono_font_family.clone()).child(shortcut.primary_label())),
             );
         }
         v_flex()
@@ -1298,11 +1298,33 @@ fn decl_row(index: &Index, ix: IndexId, id: DeclId) -> ResultRow {
     }
 }
 
+pub(super) fn register_csharp_highlighter() {
+    use gpui_kit::component::highlighter::{GrammarConfig, LanguageRegistry};
+    // GPUI's built-in C# configuration leaves the highlight query empty.
+    let config = GrammarConfig::new(
+        "csharp", tree_sitter_c_sharp::LANGUAGE.into(), vec![], tree_sitter_c_sharp::HIGHLIGHTS_QUERY, "", "",
+    );
+    LanguageRegistry::singleton().register("csharp", &config);
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn csharp_keywords_get_a_highlight_in_the_editor() {
+    use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
+    register_csharp_highlighter();
+    let mut highlighter = SyntaxHighlighter::new(highlighter_for(Path::new("Player.CS")));
+    let source = "public class Player {}";
+    assert!(highlighter.update(None, &source.into(), None));
+    let theme = HighlightTheme::default_dark();
+    assert!(highlighter.styles(&(7..12), theme.as_ref()).iter().any(|(_, style)| style.color.is_some()));
+}
+
 /// GPUI Kit highlighter name for a path (there is no Vue grammar: HTML is close enough).
 fn highlighter_for(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or_default() {
         "kt" | "kts" => "kotlin",
         "java" => "java",
+        ext if ext.eq_ignore_ascii_case("cs") => "csharp",
         "ts" | "mts" | "cts" => "typescript",
         "tsx" => "tsx",
         "js" | "mjs" | "cjs" | "jsx" => "javascript",

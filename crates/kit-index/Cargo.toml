@@ -8,6 +8,7 @@ version.workspace = true
 tree-sitter.workspace = true
 tree-sitter-kotlin-sg.workspace = true
 tree-sitter-java.workspace = true
+tree-sitter-c-sharp.workspace = true
 tree-sitter-typescript.workspace = true
 ignore.workspace = true
 rayon.workspace = true

@@ -156,7 +156,7 @@ fn blurred_path(image: &Path) -> Option<PathBuf> {
     let cache = if std::env::var_os("KIT_SETTINGS").is_some() {
         crate::settings::path()?.parent()?.join("cache/backdrops")
     } else {
-        PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches").join(crate::launch::app_name()).join("backdrops")
+        dirs::cache_dir()?.join(crate::launch::app_name()).join("backdrops")
     };
     Some(cache.join(format!("{:016x}.png", h.finish())))
 }

@@ -116,6 +116,13 @@ pub const MAX_PATCH: usize = 4 << 20;
 
 fn git_command(dir: &Path) -> Command {
     let mut command = Command::new("git");
+    // A GUI app on Windows would otherwise flash a console window for each call.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     command.arg("-C")
         .arg(dir)
         // Paths as they are (no octal escapes), never a pager or colours.
@@ -124,13 +131,13 @@ fn git_command(dir: &Path) -> Command {
     command
 }
 
-fn git(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
+pub(crate) fn output(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
     git_command(dir).args(args).output()
 }
 
 /// Stdout of a command that must succeed.
 fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = git(dir, args).map_err(|e| format!("git: {e}"))?;
+    let out = output(dir, args).map_err(|e| format!("git: {e}"))?;
     stdout(out)
 }
 
@@ -327,7 +334,7 @@ pub fn text(dir: &Path, change: &Change, against: &Against) -> Option<String> {
         return None;
     }
     let bytes = if change.status == Status::Deleted {
-        git(dir, &["show", &format!("{}:{}", against.rev, change.path)]).ok().filter(|o| o.status.success())?.stdout
+        output(dir, &["show", &format!("{}:{}", against.rev, change.path)]).ok().filter(|o| o.status.success())?.stdout
     } else {
         let path = dir.join(&change.path);
         if std::fs::metadata(&path).ok()?.len() > 1 << 20 {
@@ -446,7 +453,7 @@ pub fn patch(wt: &Path, change: &Change, against: &Against) -> Result<String, St
     }
     let out = if change.status == Status::Untracked {
         // `--no-index` exits 1 when the files differ, which they always do here.
-        let out = git(wt, &["diff", "--no-index", "--no-ext-diff", "--unified=1000000", "--", "/dev/null", &change.path]).map_err(|e| format!("git: {e}"))?;
+        let out = output(wt, &["diff", "--no-index", "--no-ext-diff", "--unified=1000000", "--", "/dev/null", &change.path]).map_err(|e| format!("git: {e}"))?;
         String::from_utf8_lossy(&out.stdout).into_owned()
     } else {
         let mut args = vec!["diff", "--no-ext-diff", "-M", "--unified=1000000", against.rev.as_str(), "--", change.path.as_str()];

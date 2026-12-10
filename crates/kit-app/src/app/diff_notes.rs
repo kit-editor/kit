@@ -307,7 +307,7 @@ fn render_card(card: &Card, owner: WeakEntity<KitApp>, cx: &App) -> AnyElement {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().flex_1().text_xs().text_color(muted).child(t("⌘↵ saves, esc cancels")))
+                        .child(div().flex_1().text_xs().text_color(muted).child(tf!("{save} saves, esc cancels", save = if cfg!(target_os = "macos") { "⌘↵" } else { "Ctrl+Enter" })))
                         .child(Button::new("diff-note-cancel").ghost().small().label(t("Cancel")).on_click(move |_, window, cx| {
                             _ = cancel.update(cx, |this, cx| this.close_diff_note(window, cx));
                         }))

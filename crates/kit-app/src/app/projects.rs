@@ -45,7 +45,10 @@ impl GroupDraft {
 }
 
 fn home_relative(p: &Path) -> String {
-    match std::env::var_os("HOME").map(PathBuf::from) {
+    if cfg!(windows) {
+        return p.display().to_string();
+    }
+    match dirs::home_dir() {
         Some(home) if p.starts_with(&home) => format!("~/{}", p.strip_prefix(&home).unwrap_or(p).display()),
         _ => p.display().to_string(),
     }
@@ -59,11 +62,20 @@ impl KitApp {
     fn add_project_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some(t("Add").into()) });
         cx.spawn_in(window, async move |this, cx| {
-            let Some(dirs) = picked.await.ok().and_then(|r| r.ok()).flatten() else { return };
+            let result = picked.await.map_err(anyhow::Error::from).and_then(|r| r);
             _ = this.update_in(cx, |this, window, cx| {
+                this.project_folder_error = None;
+                let dirs = match result {
+                    Ok(Some(dirs)) => dirs,
+                    Ok(None) => return cx.notify(),
+                    Err(error) => {
+                        this.project_folder_error = Some(tf!("Could not choose a folder: {error}", error = error));
+                        return cx.notify();
+                    }
+                };
                 this.update_settings(window, cx, |s| {
                     for d in dirs {
-                        let d = d.canonicalize().unwrap_or(d);
+                        let d = dunce::canonicalize(&d).unwrap_or(d);
                         if !s.project_folders.contains(&d) {
                             s.project_folders.push(d);
                         }
@@ -301,7 +313,7 @@ impl KitApp {
     }
 
     fn render_project_folders(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut list = v_flex().child(Self::section_note(t("Project folders"), t("Folders that hold your repos, like ~/projects/work"), cx));
+        let mut list = v_flex().child(Self::section_note(t("Project folders"), t("Pick a repository or a folder of repositories"), cx));
         for (i, folder) in self.settings.project_folders.clone().into_iter().enumerate() {
             let repos = repos_in(&folder);
             let detail = format!("{} · {} repo{}", home_relative(&folder), repos.len(), if repos.len() == 1 { "" } else { "s" });
@@ -342,7 +354,9 @@ impl KitApp {
                     .label(t("Add folder…"))
                     .on_click(cx.listener(|this, _, window, cx| this.add_project_folder(window, cx))),
             ),
-        )
+        ).when_some(self.project_folder_error.clone(), |d, error| {
+            d.child(div().text_sm().text_color(cx.theme().danger).child(error))
+        })
     }
 
     fn render_workspaces(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

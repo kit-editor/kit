@@ -14,13 +14,15 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub fn placeholder(self) -> &'static str {
-        match self {
-            Mode::Class => crate::t("Go to class…   (⌘O)"),
-            Mode::File => crate::t("Go to file…   (⌘⇧O)"),
-            Mode::Symbol => crate::t("Go to symbol…   (⌥⌘O)"),
-            Mode::Recent => crate::t("Recent files…   (⌘E)"),
-        }
+    pub fn placeholder(self) -> String {
+        use crate::shortcuts::*;
+        let shortcut = match self {
+            Mode::Class => CLASS,
+            Mode::File => FILE,
+            Mode::Symbol => SYMBOL,
+            Mode::Recent => RECENT,
+        };
+        format!("{}…   ({})", crate::t(shortcut.name), shortcut.primary_label())
     }
 }
 
@@ -89,7 +91,7 @@ fn file_entry(index: &Index, f: u32) -> Entry {
 
 /// Drop the noisy `src/main/kotlin` middle of JVM paths.
 pub fn short_path(p: &str) -> String {
-    p.replace("/src/main/kotlin/", "/…/").replace("/src/main/java/", "/…/").replace("/src/test/kotlin/", "/test/…/")
+    p.replace(std::path::MAIN_SEPARATOR, "/").replace("/src/main/kotlin/", "/…/").replace("/src/main/java/", "/…/").replace("/src/test/kotlin/", "/test/…/")
 }
 
 pub fn render_row(e: &Entry, cx: &App) -> impl IntoElement + use<> {

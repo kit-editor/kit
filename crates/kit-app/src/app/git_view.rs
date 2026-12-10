@@ -743,14 +743,14 @@ impl KitApp {
                     .icon(Icon::new(Lucide::Code))
                     .label(t("Jump to source"))
                     .disabled(deleted)
-                    .tooltip(t("Open this file in the code view (⌘-click on a symbol goes to its definition, elsewhere on a line to that line)"))
+                    .tooltip(tf!("Open this file in the code view ({click} on a symbol goes to its definition, elsewhere on a line to that line)", click = t(shortcuts::PRIMARY_CLICK)))
                     .on_click(move |_, window, cx| {
                         _ = owner.update(cx, |this, cx| this.open_in_code(path.clone(), None, window, cx));
                     })
             })
             // ⌘-click a line: the file in the code view, at that line.
             .on_line_click(move |pos, e, window, cx| {
-                if !e.modifiers().platform || pos.side() != DiffSide::Modified {
+                if !e.modifiers().secondary(cx) || pos.side() != DiffSide::Modified {
                     return;
                 }
                 let line = pos.line() as u32;

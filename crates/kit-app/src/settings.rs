@@ -1,4 +1,4 @@
-//! User settings, persisted as JSON in ~/Library/Application Support/Kit/settings.json.
+//! User settings and per-user application data.
 
 use crate::themes::{self, Catalog};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
@@ -190,7 +190,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             color_mode: ColorMode::System,
-            sidebar_shortcut: "cmd-s".into(),
+            sidebar_shortcut: crate::shortcuts::DEFAULT_SIDEBAR.into(),
             code_font_size: 13.0,
             light_theme: None,
             dark_theme: None,
@@ -208,13 +208,16 @@ impl Default for Settings {
 
 pub const FONT_SIZES: std::ops::RangeInclusive<i32> = 10..=22;
 
+pub fn support_dir() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join(crate::launch::app_name()))
+}
+
 pub fn path() -> Option<PathBuf> {
     // Development aid: KIT_SETTINGS=<file> uses another settings file.
     if let Some(p) = std::env::var_os("KIT_SETTINGS") {
         return Some(PathBuf::from(p));
     }
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support").join(crate::launch::app_name()).join("settings.json"))
+    Some(support_dir()?.join("settings.json"))
 }
 
 impl Settings {

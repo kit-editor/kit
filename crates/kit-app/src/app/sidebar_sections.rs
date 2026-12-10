@@ -183,8 +183,7 @@ impl KitApp {
         self._commit_dates_task = cx.spawn(async move |owner, cx| {
             let dates = cx.background_spawn(async move {
                 repos.into_iter().filter_map(|path| {
-                    let output = std::process::Command::new("git").arg("-C").arg(&path)
-                        .args(["log", "-1", "--format=%ct", "HEAD", "--"]).output().ok()?;
+                    let output = crate::git::output(&path, &["log", "-1", "--format=%ct", "HEAD", "--"]).ok()?;
                     if !output.status.success() { return None; }
                     let date = std::str::from_utf8(&output.stdout).ok()?.trim().parse::<i64>().ok()?;
                     Some((path, date))

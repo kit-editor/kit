@@ -270,7 +270,7 @@ impl KitApp {
             let branch = tab.code().and_then(|tab| self.indexes.label(tab.file.ix).cloned());
             // Same names within the same kind: add the parent folder.
             let parent = (names.iter().enumerate().filter(|(i, n)| **n == names[ix] && self.tabs[*i].diff().is_some() == is_diff).count() > 1)
-                .then(|| path.rsplit('/').nth(1).map(str::to_string)).flatten();
+                .then(|| path.rsplit(std::path::is_separator).nth(1).map(str::to_string)).flatten();
             let (icon, color, tip): (AnyElement, Option<Hsla>, SharedString) = match &tab.kind {
                 TabKind::Code(tab) => (
                     icons::icon(self.indexes.get(tab.file.ix).map_or("file", |index| icons::file_icon(index, tab.file.id)), cx), None,

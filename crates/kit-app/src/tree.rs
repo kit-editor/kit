@@ -37,6 +37,12 @@ fn source_root(path: &str) -> Option<&'static str> {
     Some(if lang == "resources" { "resourcesRoot" } else if set == "main" { "sourceRoot" } else { "testRoot" })
 }
 
+/// Tree rows and breadcrumbs use the same slash-separated IDs on both platforms.
+pub fn path_id(path: &Path) -> String {
+    let value = path.to_string_lossy();
+    if cfg!(windows) { value.replace('\\', "/") } else { value.into_owned() }
+}
+
 /// The row represents a test folder or something inside it. Use the full path,
 /// including folders compacted into a single row and files in the Packages view.
 pub fn in_test_folder(id: &str) -> bool {
@@ -52,12 +58,12 @@ pub fn build(index: &Index, members: &[PathBuf]) -> Tree {
     let mut root = Dir::default();
     let mut repos = BTreeMap::new();
     for member in members {
-        if let Ok(relative) = member.strip_prefix(&index.root) {
+        if let Ok(relative) = dunce::simplified(member).strip_prefix(dunce::simplified(&index.root)) {
             repos.insert(relative, Dir::default());
         }
     }
     for (fid, f) in index.files.iter().enumerate().filter(|(_, f)| !f.gone) {
-        let path = f.path.to_string_lossy();
+        let path = path_id(&f.path);
         // Nested workspace members own their files independently of their parent repo.
         let owner = if repos.is_empty() { None } else { f.path.ancestors().skip(1).find(|p| repos.contains_key(p)) };
         let (mut d, relative) = match owner {
@@ -68,19 +74,19 @@ pub fn build(index: &Index, members: &[PathBuf]) -> Tree {
             d = d.dirs.entry(part.to_string_lossy().into_owned()).or_default();
         }
         let file = relative.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        d.files.push((file, path.into_owned(), fid as FileId));
+        d.files.push((file, path, fid as FileId));
     }
     let mut tree = Tree { items: Vec::new(), icons: HashMap::new(), files: HashMap::new() };
     tree.items = to_items(index, &root, "", false, &mut tree);
     for (repo, dir) in repos {
-        let relative = repo.to_string_lossy();
+        let relative = path_id(repo);
         let prefix = if relative.is_empty() { String::new() } else { format!("{relative}/") };
         let children = to_items(index, &dir, &prefix, false, &mut tree);
         let id: SharedString = format!("dir:{relative}").into();
         let full = index.root.join(repo);
         let basename = full.file_name();
         let ambiguous = members.iter().filter(|m| m.file_name() == basename).count() > 1;
-        let label = if ambiguous { relative.into_owned() } else { basename.unwrap_or_default().to_string_lossy().into_owned() };
+        let label = if ambiguous { relative } else { basename.unwrap_or_default().to_string_lossy().into_owned() };
         tree.icons.insert(id.clone(), "module");
         tree.items.push(TreeItem::new(id, label).children(children));
     }
@@ -107,9 +113,9 @@ impl RepositorySection {
 
 pub fn repository_ids(root: &Path, workspace: &Workspace) -> HashMap<SharedString, PathBuf> {
     workspace.repos.iter().filter_map(|path| {
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-        let rel = canonical.strip_prefix(root).ok()?;
-        Some((format!("dir:{}", rel.display()).into(), path.clone()))
+        let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let rel = dunce::simplified(&canonical).strip_prefix(dunce::simplified(root)).ok()?;
+        Some((format!("dir:{}", path_id(rel)).into(), path.clone()))
     }).collect()
 }
 
@@ -312,7 +318,7 @@ pub fn package_items(items: Vec<TreeItem>, index: &Index, files: &HashMap<Shared
                     crate::t("Default package").to_string()
                 } else {
                     let relative = f.path.strip_prefix(scope).unwrap_or(&f.path);
-                    relative.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| crate::t("Project root").to_string(), |p| p.to_string_lossy().replace('/', "."))
+                    relative.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| crate::t("Project root").to_string(), |p| path_id(p).replace('/', "."))
                 };
                 groups.entry(label).or_default().push(item);
             } else {
@@ -421,7 +427,7 @@ mod tests {
             std::fs::create_dir_all(base.join(path)).unwrap();
             if path != "empty" { std::fs::write(base.join(path).join("A.kt"), "class A").unwrap(); }
         }
-        let root = base.canonicalize().unwrap();
+        let root = dunce::canonicalize(&base).unwrap();
         let members = ["libs/api", "apps/api", "apps/api/nested", "empty"].map(|p| root.join(p));
         let index = Index::build_scoped(&root, &members).unwrap();
         let tree = build(&index, &members);

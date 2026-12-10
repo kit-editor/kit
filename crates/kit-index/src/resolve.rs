@@ -77,57 +77,63 @@ impl Index {
         r
     }
 
-    fn types_only(&self, v: &[DeclId]) -> Vec<DeclId> {
-        v.iter().copied().filter(|&d| self.decl(d).kind.is_type()).collect()
+    fn types_named(&self, file: FileId, q: &str) -> Vec<DeclId> {
+        self.fqn(file, q).filter(|&d| self.decl(d).kind.is_type()).collect()
     }
 
-    fn fqn(&self, q: &str) -> &[DeclId] {
-        self.by_fqn.get(q).map(|v| v.as_slice()).unwrap_or(&[])
+    pub(crate) fn fqn<'a>(&'a self, file: FileId, q: &str) -> impl Iterator<Item = DeclId> + use<'a> {
+        let lang = self.files[file as usize].lang;
+        self.by_fqn.get(q).into_iter().flatten().copied()
+            .filter(move |&d| lang.shares_symbols(self.files[self.decl(d).file as usize].lang))
     }
 
     /// Resolve a (possibly qualified) type name as written in `file`.
     pub fn resolve_type_name(&self, file: FileId, raw: &str, scope: Option<DeclId>) -> (Vec<DeclId>, Conf) {
-        let name = clean_type(raw);
+        let f = &self.files[file as usize];
+        let name = clean_type(if f.lang == Lang::CSharp { raw.trim_start_matches("global::") } else { raw });
         if name.is_empty() {
             return (vec![], Conf::NotFound);
         }
-        let f = &self.files[file as usize];
-        if !f.lang.is_jvm() {
+        if f.lang.is_typescript() {
             let (t, c) = self.resolve_ts_name(file, &name, true);
             return (t, c);
         }
         if let Some((first, rest)) = name.split_once('.') {
-            let v = self.types_only(self.fqn(&name));
+            let v = self.types_named(file, &name);
             if !v.is_empty() {
                 return (v, Conf::Exact);
             }
             let (outer, conf) = self.resolve_type_name(file, first, scope);
-            let v: Vec<_> = outer.iter().flat_map(|&o| self.types_only(self.fqn(&format!("{}.{}", self.decl(o).fqn, rest)))).collect();
+            let v: Vec<_> = outer.iter().flat_map(|&o| self.types_named(file, &format!("{}.{}", self.decl(o).fqn, rest))).collect();
             return if v.is_empty() { (v, if conf == Conf::External { conf } else { Conf::NotFound }) } else { (v, conf) };
         }
         // 1. nested types visible from the enclosing scope chain
         let mut s = scope;
+        let mut package: &str = &f.package;
         while let Some(sc) = s {
             let d = self.decl(sc);
             if d.name.as_ref() == name && d.kind.is_type() {
                 return (vec![sc], Conf::Exact);
             }
-            let v = self.types_only(self.fqn(&format!("{}.{}", d.fqn, name)));
+            let v = self.types_named(file, &format!("{}.{}", d.fqn, name));
             if !v.is_empty() {
                 return (v, Conf::Exact);
             }
             s = d.container;
+            if s.is_none() && f.lang == Lang::CSharp {
+                package = d.fqn.rsplit_once('.').map_or("", |(ns, _)| ns);
+            }
         }
         // 2. explicit import
         for imp in &f.imports {
             if imp.local.as_ref() == name {
-                let v = self.types_only(self.fqn(&imp.target));
+                let v = self.types_named(file, &imp.target);
                 return if v.is_empty() { (v, Conf::External) } else { (v, Conf::Exact) };
             }
         }
         // 3. same package
-        let key = if f.package.is_empty() { name.clone() } else { format!("{}.{}", f.package, name) };
-        let v = self.types_only(self.fqn(&key));
+        let key = if package.is_empty() { name.clone() } else { format!("{package}.{name}") };
+        let v = self.types_named(file, &key);
         if !v.is_empty() {
             return (v, Conf::Exact);
         }
@@ -136,17 +142,17 @@ impl Index {
             .imports
             .iter()
             .filter(|i| i.local.as_ref() == "*")
-            .flat_map(|i| self.types_only(self.fqn(&format!("{}.{}", i.target, name))))
+            .flat_map(|i| self.types_named(file, &format!("{}.{}", i.target, name)))
             .collect();
         if !v.is_empty() {
             let c = if v.len() == 1 { Conf::Likely } else { Conf::Ambiguous };
             return (v, c);
         }
-        // 5. global by simple name (JVM files only)
-        self.global(&name, true, true)
+        // 5. global by simple name within the language family
+        self.global(&name, f.lang, true)
     }
 
-    fn global(&self, name: &str, jvm: bool, types: bool) -> (Vec<DeclId>, Conf) {
+    fn global(&self, name: &str, lang: Lang, types: bool) -> (Vec<DeclId>, Conf) {
         let v: Vec<_> = self
             .by_name
             .get(name)
@@ -156,7 +162,7 @@ impl Index {
             .copied()
             .filter(|&d| {
                 let dd = self.decl(d);
-                self.files[dd.file as usize].lang.is_jvm() == jvm && (!types || dd.kind.is_type())
+                lang.shares_symbols(self.files[dd.file as usize].lang) && (!types || dd.kind.is_type())
             })
             .collect();
         match v.len() {
@@ -176,14 +182,15 @@ impl Index {
             let Some(base) = self.resolve_module(file, &imp.target) else {
                 return (vec![], Conf::External);
             };
+            let base = std::path::Path::new(&base);
+            let index_module = base.join("index");
             let files: Vec<FileId> = self
                 .files
                 .iter()
                 .enumerate()
                 .filter(|(_, g)| {
                     let p = g.path.with_extension("");
-                    let p = p.to_string_lossy();
-                    p == base || p == format!("{base}/index") || g.path.to_string_lossy() == base
+                    g.lang.is_typescript() && (p == base || p == index_module || g.path == base)
                 })
                 .map(|(i, _)| i as FileId)
                 .collect();
@@ -211,7 +218,7 @@ impl Index {
         if !v.is_empty() {
             return (v, Conf::Exact);
         }
-        self.global(name, false, false)
+        self.global(name, f.lang, false)
     }
 
     /// Module specifier → path without extension, relative to the index root.
@@ -295,7 +302,7 @@ impl Index {
                 }
                 continue;
             }
-            out.extend_from_slice(self.fqn(&format!("{}.{}", d.fqn, name)));
+            out.extend(self.fqn(d.file, &format!("{}.{}", d.fqn, name)));
             if !out.is_empty() {
                 break;
             }
@@ -307,7 +314,7 @@ impl Index {
             for c in self.decls_of(d.file) {
                 let cd = self.decl(c);
                 if cd.container == Some(ty) && cd.kind == DeclKind::Object {
-                    out.extend_from_slice(self.fqn(&format!("{}.{}", cd.fqn, name)));
+                    out.extend(self.fqn(cd.file, &format!("{}.{}", cd.fqn, name)));
                 }
             }
         }
@@ -357,8 +364,7 @@ impl Index {
     pub fn resolve_node(&self, fc: &FileCtx, node: Node, depth: u32) -> Res {
         let (t, c) = self.resolve_node_inner(fc, node, depth);
         // Nothing in the indexed code carries this name: it lives in a library / the JDK / stdlib.
-        let jvm = fc.lang.is_jvm();
-        let known = self.by_name.get(text(node, &fc.src)).is_some_and(|v| v.iter().any(|&d| self.files[self.decl(d).file as usize].lang.is_jvm() == jvm));
+        let known = self.by_name.get(text(node, &fc.src)).is_some_and(|v| v.iter().any(|&d| fc.lang.shares_symbols(self.files[self.decl(d).file as usize].lang)));
         if c == Conf::NotFound && t.is_empty() && !known {
             return (t, Conf::External);
         }
@@ -382,6 +388,7 @@ impl Index {
             (Lang::Kotlin, "navigation_suffix") => parent.parent().filter(|g| g.kind() == "navigation_expression").and_then(|g| g.named_child(0)),
             (Lang::Java, "method_invocation") if same(node, parent.child_by_field_name("name")) => parent.child_by_field_name("object"),
             (Lang::Java, "field_access") if same(node, parent.child_by_field_name("field")) => parent.child_by_field_name("object"),
+            (Lang::CSharp, "member_access_expression") if same(node, parent.child_by_field_name("name")) => parent.child_by_field_name("expression"),
             (_, "member_expression") if same(node, parent.child_by_field_name("property")) => parent.child_by_field_name("object"),
             _ => None,
         };
@@ -402,7 +409,6 @@ impl Index {
                 return (vec![], Conf::External);
             }
             // Unknown receiver: any member with this name.
-            let jvm = fc.lang.is_jvm();
             let v: Vec<_> = self
                 .by_name
                 .get(name)
@@ -412,7 +418,7 @@ impl Index {
                 .copied()
                 .filter(|&d| {
                     let dd = self.decl(d);
-                    (dd.container.is_some() || dd.kind == DeclKind::Function) && self.files[dd.file as usize].lang.is_jvm() == jvm
+                    (dd.container.is_some() || dd.kind == DeclKind::Function) && fc.lang.shares_symbols(self.files[dd.file as usize].lang)
                 })
                 .collect();
             let conf = match v.len() {
@@ -452,16 +458,16 @@ impl Index {
         }
 
         // Qualified names: a.b.C in types / imports
-        if matches!(parent.kind(), "user_type" | "identifier" | "qualified_identifier" | "scoped_type_identifier" | "scoped_identifier" | "nested_type_identifier") {
+        if matches!(parent.kind(), "user_type" | "identifier" | "qualified_identifier" | "qualified_name" | "scoped_type_identifier" | "scoped_identifier" | "nested_type_identifier") {
             let prefix = src[parent.start_byte()..node.end_byte()].chars().filter(|c| !c.is_whitespace()).collect::<String>();
             if prefix.contains('.') {
                 let mut anc = parent.parent();
-                while let Some(a) = anc.filter(|a| matches!(a.kind(), "identifier" | "scoped_identifier" | "qualified_identifier")) {
+                while let Some(a) = anc.filter(|a| matches!(a.kind(), "identifier" | "scoped_identifier" | "qualified_identifier" | "qualified_name")) {
                     anc = a.parent();
                 }
-                let in_import = anc.is_some_and(|g| matches!(g.kind(), "import_header" | "import_declaration" | "package_header" | "package_declaration"));
+                let in_import = anc.is_some_and(|g| matches!(g.kind(), "import_header" | "import_declaration" | "package_header" | "package_declaration" | "using_directive"));
                 if in_import {
-                    let v = self.fqn(&prefix).to_vec();
+                    let v: Vec<_> = self.fqn(fc.id, &prefix).collect();
                     return if v.is_empty() { (vec![], Conf::External) } else { (decls(v), Conf::Exact) };
                 }
                 let scope = self.enclosing_types(fc.id, row).first().copied();
@@ -504,7 +510,11 @@ impl Index {
                 return (decls(v), Conf::Exact);
             }
         }
-        if !fc.lang.is_jvm() {
+        if fc.lang == Lang::CSharp {
+            let (v, c) = self.resolve_type_name(fc.id, name, enclosing.first().copied());
+            return (decls(v), c);
+        }
+        if fc.lang.is_typescript() {
             let (v, c) = self.resolve_ts_name(fc.id, name, false);
             return (decls(v), c);
         }
@@ -512,13 +522,13 @@ impl Index {
         // 3. explicit import (classes, top-level functions, static imports)
         for imp in &f.imports {
             if imp.local.as_ref() == name {
-                let v = self.fqn(&imp.target).to_vec();
+                let v: Vec<_> = self.fqn(fc.id, &imp.target).collect();
                 return if v.is_empty() { (vec![], Conf::External) } else { (decls(v), Conf::Exact) };
             }
         }
         // 4. same package (types and top-level functions)
         let key = if f.package.is_empty() { name.to_string() } else { format!("{}.{}", f.package, name) };
-        let v = self.fqn(&key).to_vec();
+        let v: Vec<_> = self.fqn(fc.id, &key).collect();
         if !v.is_empty() {
             return (decls(v), Conf::Exact);
         }
@@ -528,7 +538,7 @@ impl Index {
             return (decls(v), c);
         }
         // 6. wildcard-imported top-level functions
-        let v: Vec<_> = f.imports.iter().filter(|i| i.local.as_ref() == "*").flat_map(|i| self.fqn(&format!("{}.{}", i.target, name)).to_vec()).collect();
+        let v: Vec<_> = f.imports.iter().filter(|i| i.local.as_ref() == "*").flat_map(|i| self.fqn(fc.id, &format!("{}.{}", i.target, name))).collect();
         if !v.is_empty() {
             let c = if v.len() == 1 { Conf::Likely } else { Conf::Ambiguous };
             return (decls(v), c);
@@ -575,28 +585,30 @@ impl Index {
                 }
                 let (targets, _) = self.resolve_bare(fc, expr, name, depth + 1);
                 let ds: Vec<DeclId> = targets.into_iter().filter_map(|t| if let Target::Decl(d) = t { Some(d) } else { None }).collect();
-                if upper(name) {
+                if upper(name) && fc.lang != Lang::CSharp {
                     // static access / object / companion: the type itself
                     return ds.into_iter().filter(|&d| self.decl(d).kind.is_type()).collect();
                 }
                 ds.into_iter().take(1).flat_map(|d| self.type_of_decl(d)).collect()
             }
-            "navigation_expression" | "field_access" | "member_expression" => {
+            "navigation_expression" | "field_access" | "member_expression" | "member_access_expression" => {
                 let member = match fc.lang {
                     Lang::Kotlin => expr.named_child((expr.named_child_count() as u32).saturating_sub(1)).and_then(|s| s.named_child(0)),
                     Lang::Java => expr.child_by_field_name("field"),
+                    Lang::CSharp => expr.child_by_field_name("name"),
                     _ => expr.child_by_field_name("property"),
                 };
                 let Some(m) = member else { return vec![] };
                 let (targets, _) = self.resolve_node(fc, m, depth + 1);
                 self.targets_type(targets)
             }
-            "call_expression" => {
+            "call_expression" | "invocation_expression" => {
                 let callee = if fc.lang == Lang::Kotlin { expr.named_child(0) } else { expr.child_by_field_name("function") };
                 let Some(callee) = callee else { return vec![] };
                 let ident = match callee.kind() {
                     "navigation_expression" => callee.named_child((callee.named_child_count() as u32).saturating_sub(1)).and_then(|s| s.named_child(0)),
                     "member_expression" => callee.child_by_field_name("property"),
+                    "member_access_expression" => callee.child_by_field_name("name"),
                     k if is_ident(k) => Some(callee),
                     _ => None,
                 };
@@ -639,7 +651,7 @@ impl Index {
         let mut cur = node.parent();
         while let Some(n) = cur {
             match n.kind() {
-                "class_declaration" | "object_declaration" | "interface_declaration" | "enum_declaration" | "record_declaration" | "companion_object" | "class_body" | "source_file" | "program" => break,
+                "class_declaration" | "object_declaration" | "interface_declaration" | "struct_declaration" | "enum_declaration" | "record_declaration" | "companion_object" | "class_body" | "source_file" | "program" => break,
                 "function_declaration" | "secondary_constructor" | "anonymous_initializer" | "getter" | "setter" | "method_declaration" | "constructor_declaration" | "lambda_expression" | "arrow_function" | "method_definition" | "function_expression" | "lambda_literal" | "anonymous_function" => {
                     scope = Some(n);
                 }
@@ -698,6 +710,7 @@ impl Index {
         let overrides: std::collections::HashSet<DeclId> = self.overrides(target).into_iter().collect();
         let mut out: Vec<Usage> = cand
             .par_iter()
+            .filter(|&&fid| self.files[d.file as usize].lang.shares_symbols(self.files[fid as usize].lang))
             .flat_map_iter(|&fid| {
                 let mut res = Vec::new();
                 let Some(fc) = self.open(fid) else { return res.into_iter() };
@@ -709,8 +722,8 @@ impl Index {
                 let mut stack = vec![fc.tree.root_node()];
                 while let Some(n) = stack.pop() {
                     if is_ident(n.kind()) && text(n, &fc.src) == name {
-                        let in_import = n.parent().and_then(|p| p.parent()).is_some_and(|g| matches!(g.kind(), "import_header" | "import_declaration"))
-                            || n.parent().is_some_and(|p| matches!(p.kind(), "import" | "import_declaration" | "import_specifier"));
+                        let in_import = n.parent().and_then(|p| p.parent()).is_some_and(|g| matches!(g.kind(), "import_header" | "import_declaration" | "using_directive"))
+                            || n.parent().is_some_and(|p| matches!(p.kind(), "import" | "import_declaration" | "import_specifier" | "using_directive"));
                         let (targets, conf) = self.resolve_node(&fc, n, 0);
                         let is_self = fid == d.file && n.start_position().row as u32 == d.line && n.start_position().column as u32 == d.col;
                         let hit = targets.contains(&Target::Decl(target));
@@ -798,20 +811,26 @@ fn binding<'t>(fc: &'t FileCtx, n: Node<'t>, name: &str) -> Option<Binding<'t>> 
             };
             Some(Binding { name: id, ty, init })
         }
-        (Lang::Java, "formal_parameter" | "catch_formal_parameter" | "enhanced_for_statement" | "spread_parameter") => {
+        (Lang::Java, "formal_parameter" | "catch_formal_parameter" | "enhanced_for_statement" | "spread_parameter") | (Lang::CSharp, "parameter") => {
             let id = n.child_by_field_name("name")?;
             if text(id, src) != name {
                 return None;
             }
             Some(Binding { name: id, ty: n.child_by_field_name("type").map(|t| java_type(t, src)), init: None })
         }
-        (Lang::Java, "variable_declarator") => {
+        (Lang::Java | Lang::CSharp, "variable_declarator") => {
             let id = n.child_by_field_name("name")?;
             if text(id, src) != name {
                 return None;
             }
             let ty = n.parent().and_then(|p| p.child_by_field_name("type")).map(|t| java_type(t, src)).filter(|t| t != "var");
-            Some(Binding { name: id, ty, init: n.child_by_field_name("value") })
+            let init = if fc.lang == Lang::CSharp {
+                let mut c = n.walk();
+                n.named_children(&mut c).find(|ch| ch.start_byte() >= id.end_byte() && !ch.is_extra())
+            } else {
+                n.child_by_field_name("value")
+            };
+            Some(Binding { name: id, ty, init })
         }
         (Lang::Java, "lambda_expression") => {
             let ps = n.child_by_field_name("parameters")?;

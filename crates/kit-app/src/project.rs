@@ -19,7 +19,7 @@ impl Project {
 
     /// `None` without repos.
     pub fn workspace(name: &str, repos: &[PathBuf]) -> Option<Self> {
-        let mut members: Vec<PathBuf> = repos.iter().map(|r| r.canonicalize().unwrap_or_else(|_| r.clone())).collect();
+        let mut members: Vec<PathBuf> = repos.iter().map(|r| dunce::canonicalize(r).unwrap_or_else(|_| r.clone())).collect();
         members.sort();
         members.dedup();
         let root = common_ancestor(&members)?;
@@ -80,7 +80,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kit-project-{name}-{}", std::process::id()));
         _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dunce::canonicalize(dir).unwrap()
     }
 
     #[::core::prelude::v1::test]

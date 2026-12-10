@@ -57,10 +57,10 @@ impl KitApp {
         let hover = self.git.pointer.hover.clone();
         diff.on_text_hover(move |at, modifiers, _, cx| {
             *hover.borrow_mut() = at.cloned();
-            _ = hover_owner.update(cx, |this, cx| this.hover_diff_link(at, modifiers.platform, cx));
+            _ = hover_owner.update(cx, |this, cx| this.hover_diff_link(at, modifiers.secondary(cx), cx));
         })
         .on_text_click(move |at, e, window, cx| {
-            e.modifiers().platform && click_owner.update(cx, |this, cx| this.click_diff_link(at, window, cx)).unwrap_or(false)
+            e.modifiers().secondary(cx) && click_owner.update(cx, |this, cx| this.click_diff_link(at, window, cx)).unwrap_or(false)
         })
         .when(self.git.link.is_some(), |diff| diff.text_cursor(CursorStyle::PointingHand))
     }

@@ -136,7 +136,14 @@ fn parse(json: &str, project: &str) -> Result<Vec<Thread>, String> {
 }
 
 fn run<'a>(t3: &Path, args: impl IntoIterator<Item = &'a OsStr>, stdin: Option<&str>) -> Result<String, String> {
-    let mut child = Command::new(t3)
+    let mut command = Command::new(t3);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
         .args(args)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
@@ -159,18 +166,21 @@ fn run<'a>(t3: &Path, args: impl IntoIterator<Item = &'a OsStr>, stdin: Option<&
     Err(reason.map_or_else(|| tf!("t3 failed ({status})", status = out.status), str::to_string))
 }
 
-/// T3 Code installs its CLI under `~/.t3/bin`, which an app started from the Dock has no
-/// `PATH` to. `KIT_T3` points elsewhere, e.g. at a stub while testing.
+/// A desktop launch may not inherit T3's CLI directory on PATH.
+/// `KIT_T3` points elsewhere, e.g. at a stub while testing.
 fn binary() -> PathBuf {
     if let Some(t3) = std::env::var_os("KIT_T3") {
         return PathBuf::from(t3);
     }
     if crate::launch::dev_mode() {
-        return PathBuf::from("/usr/bin/false");
+        return PathBuf::from(if cfg!(windows) { "kit-dev-has-no-t3" } else { "/usr/bin/false" });
     }
-    std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".t3/bin/t3"))
-        .filter(|p| p.is_file())
+    let names: &[&str] = if cfg!(windows) { &["t3.exe", "t3.cmd"] } else { &["t3"] };
+    dirs::home_dir()
+        .and_then(|home| {
+            let bin = home.join(".t3").join("bin");
+            names.iter().map(|name| bin.join(name)).find(|path| path.is_file())
+        })
         .unwrap_or_else(|| PathBuf::from("t3"))
 }
 
@@ -206,6 +216,7 @@ mod tests {
     }
 
     /// An executable shell script `name` in `dir`.
+    #[cfg(unix)]
     fn stub(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(dir).unwrap();
@@ -215,7 +226,17 @@ mod tests {
         path
     }
 
+    /// A batch file `name.cmd` in `dir`.
+    #[cfg(windows)]
+    fn stub(dir: &Path, name: &str, body: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name).with_extension("cmd");
+        std::fs::write(&path, format!("@echo off\r\n{body}\r\n")).unwrap();
+        path
+    }
+
     #[test]
+    #[cfg(unix)]
     fn a_scan_merges_projects_and_remembers_folders_outside_t3() {
         let dir = std::env::temp_dir().join(format!("kit-t3-scan-{}", std::process::id()));
         let t3 = stub(
@@ -243,10 +264,23 @@ esac"#,
         let dir = std::env::temp_dir().join(format!("kit-t3-{}", std::process::id()));
         let stub = |name: &str, body: &str| stub(&dir, name, body);
         let got = dir.join("got");
-        let ok = stub("ok", &format!("echo \"$@\" > '{0}'; cat >> '{0}'", got.display()));
+        #[cfg(unix)]
+        let (ok, busy) = (
+            stub("ok", &format!("echo \"$@\" > '{0}'; cat >> '{0}'", got.display())),
+            stub("busy", "echo 'Thread t1 not found.' >&2; exit 1"),
+        );
+        #[cfg(windows)]
+        let (ok, busy) = (
+            stub("ok", concat!(
+                "set \"KIT_STUB_OUTPUT=%~dp0got\"\r\n",
+                "set \"KIT_STUB_ARGS=%~1 %~2 %~3 %~4\"\r\n",
+                "if not \"%~5\"==\"\" exit /b 2\r\n",
+                "powershell.exe -NoProfile -NonInteractive -Command \"[IO.File]::WriteAllText($env:KIT_STUB_OUTPUT, $env:KIT_STUB_ARGS + [char]10 + [Console]::In.ReadToEnd())\""
+            )),
+            stub("busy", "echo Thread t1 not found. 1>&2\r\nexit /b 1"),
+        );
         send_via(&ok, "t1", "1. `A.kt:3`\n   hernoem").unwrap();
         assert_eq!(std::fs::read_to_string(&got).unwrap(), "thread send t1 -\n1. `A.kt:3`\n   hernoem");
-        let busy = stub("busy", "echo 'Thread t1 not found.' >&2; exit 1");
         assert_eq!(send_via(&busy, "t1", "x"), Err("Thread t1 not found.".to_string()));
         assert!(send_via(&dir.join("missing"), "t1", "x").unwrap_err().contains("not found"));
         std::fs::remove_dir_all(dir).unwrap();

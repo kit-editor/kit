@@ -366,7 +366,7 @@ impl KitApp {
             .hover(|d| d.bg(theme.accent))
             .child(Icon::new(Lucide::MessageSquarePlus).size(px(14.)).text_color(theme.warning))
             .child(t("Comment"))
-            .child(div().text_color(theme.muted_foreground).child("⌘⇧A"))
+            .child(div().text_color(theme.muted_foreground).child(shortcuts::ANNOTATE.primary_label()))
             .on_click(cx.listener(|this, _, window, cx| this.annotate(&Annotate, window, cx)))
             // Pressing it must not clear the diff's text selection it acts on.
             .keep_text_selection("note-from-selection-keep");
@@ -377,7 +377,7 @@ impl KitApp {
     /// In the version-control view, or for a file outside the index, its diff tab when one
     /// is open.
     fn show_note(&mut self, path: PathBuf, start: u32, old: bool, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let key = path.to_string_lossy().to_string();
+        let key = crate::tree::path_id(&path);
         let file = self.tree_files.get(&SharedString::from(key.clone())).copied().map(FileRef::workspace);
         if (self.active_diff().is_some() || file.is_none() || old) && self.show_note_in_diff(&path, start, old, window, cx) {
             return;
@@ -420,7 +420,7 @@ impl KitApp {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().flex_1().text_xs().text_color(muted).child(t("⌘↵ saves, esc cancels")))
+                        .child(div().flex_1().text_xs().text_color(muted).child(tf!("{save} saves, esc cancels", save = if cfg!(target_os = "macos") { "⌘↵" } else { "Ctrl+Enter" })))
                         .child(Button::new("note-cancel").ghost().small().label(t("Cancel")).on_click(cx.listener(|this, _, window, cx| this.close_note_popover(window, cx))))
                         .child(Button::new("note-save").primary().small().label(t("Save")).on_click(cx.listener(|this, _, window, cx| this.save_note(window, cx)))),
                 );
@@ -777,7 +777,8 @@ impl KitApp {
         let muted = theme.muted_foreground;
         let mut list = v_flex().id("review-list").flex_1().overflow_y_scroll().px_1().pb_1();
         if notes.is_empty() {
-            list = list.items_center().justify_center().child(empty_state(t("No comments yet. Select code and click Comment, or press ⌘⇧A."), muted));
+            list = list.items_center().justify_center().child(empty_state(
+                tf!("No comments yet. Select code and click Comment, or press {key}.", key = shortcuts::ANNOTATE.primary_label()), muted));
         }
         let this = cx.entity().downgrade();
         for (ix, n) in notes.iter().enumerate() {
@@ -877,8 +878,8 @@ impl KitApp {
 }
 
 /// The text of an empty list, in the middle of it.
-fn empty_state(text: &'static str, color: Hsla) -> Div {
-    div().px_4().text_sm().text_center().text_color(color).child(text)
+fn empty_state(text: impl Into<SharedString>, color: Hsla) -> Div {
+    div().px_4().text_sm().text_center().text_color(color).child(text.into())
 }
 
 fn notes_label(n: usize) -> String {

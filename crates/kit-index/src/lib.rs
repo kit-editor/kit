@@ -1,4 +1,4 @@
-//! kit-index: JVM-free code index for Kotlin, Java, TypeScript and Vue.
+//! kit-index: native code index for Kotlin, Java, C#, TypeScript and Vue.
 //!
 //! Tree-sitter extracts declarations, imports and supertypes per file. A heuristic
 //! resolver (imports → same package → wildcard → global name) answers
@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 pub enum Lang {
     Kotlin,
     Java,
+    CSharp,
     TypeScript,
     Tsx,
     Vue,
@@ -29,6 +30,7 @@ impl Lang {
         match p.extension()?.to_str()? {
             "kt" | "kts" => Some(Lang::Kotlin),
             "java" => Some(Lang::Java),
+            ext if ext.eq_ignore_ascii_case("cs") => Some(Lang::CSharp),
             "ts" | "mts" | "cts" => Some(Lang::TypeScript),
             "tsx" => Some(Lang::Tsx),
             "vue" => Some(Lang::Vue),
@@ -39,6 +41,7 @@ impl Lang {
         match self {
             Lang::Kotlin => "kotlin",
             Lang::Java => "java",
+            Lang::CSharp => "csharp",
             Lang::TypeScript => "typescript",
             Lang::Tsx => "tsx",
             Lang::Vue => "vue",
@@ -47,11 +50,22 @@ impl Lang {
     pub fn is_jvm(self) -> bool {
         matches!(self, Lang::Kotlin | Lang::Java)
     }
+
+    fn is_typescript(self) -> bool {
+        matches!(self, Lang::TypeScript | Lang::Tsx | Lang::Vue)
+    }
+
+    fn shares_symbols(self, other: Self) -> bool {
+        self == other || (self.is_jvm() && other.is_jvm()) || (self.is_typescript() && other.is_typescript())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeclKind {
     Class,
+    Struct,
+    Record,
+    Delegate,
     Interface,
     Object,
     Enum,
@@ -68,6 +82,9 @@ impl DeclKind {
         matches!(
             self,
             DeclKind::Class
+                | DeclKind::Struct
+                | DeclKind::Record
+                | DeclKind::Delegate
                 | DeclKind::Interface
                 | DeclKind::Object
                 | DeclKind::Enum
@@ -79,6 +96,9 @@ impl DeclKind {
     pub fn label(self) -> &'static str {
         match self {
             DeclKind::Class => "class",
+            DeclKind::Struct => "struct",
+            DeclKind::Record => "record",
+            DeclKind::Delegate => "delegate",
             DeclKind::Interface => "interface",
             DeclKind::Object => "object",
             DeclKind::Enum => "enum",
@@ -114,7 +134,7 @@ pub struct Decl {
 
 #[derive(Debug, Clone)]
 pub struct Import {
-    /// Kotlin/Java: FQN (or package for wildcard). TS: module specifier.
+    /// Kotlin/Java/C#: qualified name (or namespace for wildcard). TS: module specifier.
     pub target: Box<str>,
     /// Local binding name; "*" for wildcard imports.
     pub local: Box<str>,
@@ -333,9 +353,10 @@ impl Index {
                 if !d.kind.is_type() || d.kind == DeclKind::TypeAlias {
                     return Vec::new();
                 }
+                let scope = if idx.files[d.file as usize].lang == Lang::CSharp { Some(i as DeclId) } else { d.container };
                 d.supertypes
                     .iter()
-                    .flat_map(|s| idx.resolve_type_name(d.file, s, d.container).0)
+                    .flat_map(|s| idx.resolve_type_name(d.file, s, scope).0)
                     .filter(|&s| s as usize != i)
                     .collect()
             })
@@ -407,7 +428,7 @@ impl Index {
             .into_iter()
             .flat_map(|(sub, _)| {
                 let key = format!("{}.{}", self.decl(sub).fqn, d.name);
-                self.by_fqn.get(key.as_str()).cloned().unwrap_or_default()
+                self.fqn(d.file, &key)
             })
             .collect()
     }
@@ -510,8 +531,8 @@ mod scoped_tests {
             std::fs::write(p, src).unwrap();
         }
         let idx = Index::build_scoped(&root, &[root.join("lib"), root.join("app")]).unwrap();
-        let paths: Vec<String> = idx.files.iter().map(|f| f.path.to_string_lossy().to_string()).collect();
-        assert_eq!(paths, ["app/src/Impl.kt", "lib/src/Base.kt"]);
+        let paths: Vec<&Path> = idx.files.iter().map(|f| f.path.as_path()).collect();
+        assert_eq!(paths, [Path::new("app/src/Impl.kt"), Path::new("lib/src/Base.kt")]);
         let base = idx.lookup("Base")[0];
         let subs: Vec<&str> = idx.implementations(base).iter().map(|(d, _)| &*idx.decl(*d).name).collect();
         assert_eq!(subs, ["Impl"]);

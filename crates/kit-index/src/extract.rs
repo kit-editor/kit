@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use tree_sitter::{Node, Parser, Tree};
 
+mod csharp;
+
 pub(crate) struct RawDecl {
     pub name: Box<str>,
     pub fqn: Box<str>,
@@ -39,6 +41,7 @@ pub fn language(lang: Lang) -> tree_sitter::Language {
     match lang {
         Lang::Kotlin => tree_sitter_kotlin_sg::LANGUAGE.into(),
         Lang::Java => tree_sitter_java::LANGUAGE.into(),
+        Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
         Lang::TypeScript | Lang::Vue => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
     }
@@ -166,7 +169,7 @@ impl Ctx<'_> {
         let fqn = match container {
             Some(c) => format!("{}.{}", self.decls[c].fqn, name),
             None if self.prefix_root.is_empty() => name.to_string(),
-            None => format!("{}{}{}", self.prefix_root, if self.lang.is_jvm() { "." } else { "#" }, name),
+            None => format!("{}{}{}", self.prefix_root, if self.lang.is_typescript() { "#" } else { "." }, name),
         };
         let p = name_node.start_position();
         self.decls.push(RawDecl {
@@ -220,6 +223,7 @@ pub(crate) fn extract_file(path: PathBuf, lang: Lang, src: &str) -> FileResult {
                     java(root, &mut ctx, None);
                 }
             }
+            Lang::CSharp => csharp::extract(root, &mut ctx, None),
             Lang::TypeScript | Lang::Tsx | Lang::Vue => {
                 let module = path.with_extension("").to_string_lossy().replace('\\', "/");
                 ctx.package = module.clone();

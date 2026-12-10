@@ -282,10 +282,10 @@ impl KitApp {
             .collect();
         let buttons = h_flex()
             .gap_2()
-            .child(Button::new("themes-folder").ghost().small().label(t("Open folder")).on_click(cx.listener(|_, _, _, _| {
+            .child(Button::new("themes-folder").ghost().small().label(t("Open folder")).on_click(cx.listener(|_, _, _, cx| {
                 if let Some(dir) = themes::user_dir() {
                     _ = std::fs::create_dir_all(&dir);
-                    _ = std::process::Command::new("/usr/bin/open").arg(dir).spawn();
+                    cx.open_with_system(&dir);
                 }
             })))
             .child(Button::new("themes-import").outline().small().label(t("Import…")).on_click(cx.listener(|this, _, window, cx| this.import_theme(window, cx))));

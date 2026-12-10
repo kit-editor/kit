@@ -1,4 +1,5 @@
-//! Kit: fast native code browser. `kit [path]` opens a folder (default: current dir).
+//! Kit: a native code browser. `kit [path]` opens a folder or file.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[macro_use]
 mod i18n;
@@ -19,6 +20,7 @@ mod review;
 mod t3;
 mod processes;
 mod settings;
+mod shortcuts;
 mod themes;
 mod tree;
 mod workspace_order;
@@ -91,60 +93,7 @@ actions!(
 );
 
 fn bind_keys(cx: &mut App) {
-    // IntelliJ (macOS) keymap, plus the "classic" Cmd+N / Cmd+Shift+N variants.
-    let global = [
-        ("cmd-o", "class"),
-        ("cmd-n", "class"),
-        ("cmd-shift-o", "file"),
-        ("cmd-shift-n", "file"),
-        ("cmd-alt-o", "symbol"),
-        ("cmd-e", "recent"),
-        ("cmd-shift-e", "recent"),
-        ("cmd-b", "def"),
-        ("cmd-alt-b", "impl"),
-        ("alt-f7", "usages"),
-        ("cmd-[", "back"),
-        ("cmd-]", "forward"),
-        ("cmd-alt-left", "back"),
-        ("cmd-alt-right", "forward"),
-    ];
-    let mut bindings = Vec::new();
-    // Bind both globally and in the editor's "Input" context: the read-only editor would
-    // otherwise swallow Cmd-[ / Cmd-] as Outdent / Indent.
-    for ctx in [None, Some("Input")] {
-        for (key, what) in global {
-            bindings.push(match what {
-                "class" => KeyBinding::new(key, GoToClass, ctx),
-                "file" => KeyBinding::new(key, GoToFile, ctx),
-                "symbol" => KeyBinding::new(key, GoToSymbol, ctx),
-                "recent" => KeyBinding::new(key, RecentFiles, ctx),
-                "def" => KeyBinding::new(key, GoToDefinition, ctx),
-                "impl" => KeyBinding::new(key, GoToImplementation, ctx),
-                "usages" => KeyBinding::new(key, FindUsages, ctx),
-                "back" => KeyBinding::new(key, NavigateBack, ctx),
-                _ => KeyBinding::new(key, NavigateForward, ctx),
-            });
-        }
-    }
-    bindings.push(KeyBinding::new("escape", ClosePanel, Some("KitApp")));
-    bindings.push(KeyBinding::new("cmd-q", ExitKit, None));
-    bindings.push(KeyBinding::new("cmd-shift-c", CopyAbsolutePath, Some("KitFileTree")));
-    for ctx in [None, Some("Input")] {
-        bindings.push(KeyBinding::new("cmd-+", ExpandSelected, ctx));
-        bindings.push(KeyBinding::new("cmd--", CollapseAll, ctx));
-        bindings.push(KeyBinding::new("cmd-3", ToggleResults, ctx));
-        bindings.push(KeyBinding::new("cmd-4", ToggleReview, ctx));
-        bindings.push(KeyBinding::new("f4", JumpToSource, ctx));
-        bindings.push(KeyBinding::new("cmd-shift-a", Annotate, ctx));
-        bindings.push(KeyBinding::new("cmd-,", OpenSettings, ctx));
-        // IntelliJ (macOS) editor tabs.
-        bindings.push(KeyBinding::new("cmd-w", CloseTab, ctx));
-        bindings.push(KeyBinding::new("cmd-shift-]", NextTab, ctx));
-        bindings.push(KeyBinding::new("cmd-shift-[", PrevTab, ctx));
-        bindings.push(KeyBinding::new("ctrl-right", NextTab, ctx));
-        bindings.push(KeyBinding::new("ctrl-left", PrevTab, ctx));
-    }
-    cx.bind_keys(bindings);
+    shortcuts::bind(cx);
 }
 
 /// Replace just the sidebar bindings, retaining component and editor shortcuts in order.
@@ -155,7 +104,7 @@ fn bind_sidebar(key: &str, cx: &mut App) {
         let predicate = context.map(|c| KeyBindingContextPredicate::parse(c).unwrap().into());
         let binding = KeyBinding::load(key, Box::new(ToggleSidebar), predicate, false, None, cx)
             .ok().filter(|b| b.keystrokes().len() == 1 && b.keystrokes()[0].modifiers().modified())
-            .unwrap_or_else(|| KeyBinding::new("cmd-s", ToggleSidebar, context));
+            .unwrap_or_else(|| KeyBinding::new(shortcuts::DEFAULT_SIDEBAR, ToggleSidebar, context));
         bindings.push(binding);
     }
     cx.clear_key_bindings();
@@ -172,16 +121,16 @@ fn main() {
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
     let req = launch::startup_request(std::env::args().skip(1), &cwd, launch::dev_mode());
 
-    // `kit …` while Kit runs: hand the request over and stop.
-    if !req.is_empty() && launch::forward(&req) {
-        return;
-    }
     // Called as a command (terminal, T3's "Open in") from the installed app: start it through
     // LaunchServices, so it gets its own Dock icon and outlives the caller.
+    #[cfg(target_os = "macos")]
     if let Some(bundle) = launch::bundle_path()
         && std::os::unix::process::parent_id() != 1
         && !req.is_empty()
     {
+        if launch::forward_to_bundle(&req) {
+            return;
+        }
         let mut args: Vec<String> = Vec::new();
         args.extend(req.root.iter().map(|r| r.display().to_string()));
         if let Some(l) = req.line {
@@ -197,11 +146,20 @@ fn main() {
         }
     }
 
-    let listener = launch::listen();
+    let listener = match launch::instance(&req) {
+        Ok(launch::Instance::Forwarded) => return,
+        Ok(launch::Instance::New(listener)) => listener,
+        Err(error) => {
+            eprintln!("Kit: single-instance connection unavailable: {error}");
+            None
+        }
+    };
+    let owns_socket = listener.is_some();
     gpui_kit::application()
         .with_assets(AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            app::register_csharp_highlighter();
             themes::Catalog::reload(cx);
             bind_keys(cx);
             let settings = settings::Settings::load();
@@ -210,10 +168,12 @@ fn main() {
             app_menu::init(cx);
             cx.set_global(Projects::default());
             updates::auto_check(cx);
-            cx.on_window_closed(|cx, closed| {
+            cx.on_window_closed(move |cx, closed| {
                 cx.global_mut::<Projects>().0.retain(|(_, _, w)| w.window_id() != closed);
                 if cx.windows().is_empty() {
-                    launch::remove_socket();
+                    if owns_socket {
+                        launch::remove_socket();
+                    }
                     cx.quit();
                 }
             })
@@ -246,6 +206,14 @@ fn main() {
 /// it (the most specific), else a configured workspace holding it, else its folder.
 fn open_request(req: launch::Request, cx: &mut App) {
     cx.activate(true);
+    // Started again without a path (the Start menu, Explorer): like the first start.
+    if req.is_empty() {
+        match settings::Settings::load().startup_project() {
+            Some(project) => open_project(project, cx),
+            None => app_menu::open_folder_dialog(cx),
+        }
+        return;
+    }
     let open: Vec<_> = cx.global::<Projects>().0.iter().filter(|(_, app, _)| app.upgrade().is_some()).cloned().collect();
     let target = req.root.clone().or_else(|| req.target.clone());
     let holding = |p: &project::Project| target.as_deref().and_then(|t| p.affinity(t));
@@ -283,14 +251,14 @@ fn open_main_window(project: project::Project, req: launch::Request, cx: &mut Ap
     let title = format!("{} — {}", launch::app_name(), project.name);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
-        // Unified toolbar: the app draws the title bar and owns dragging; traffic lights are
-        // centred in the 48 px toolbar.
+        // macOS draws its traffic lights over our toolbar. Windows supplies its own
+        // caption, including Snap Layouts, the system menu and the window controls.
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(16.), px(16.))),
+            appears_transparent: cfg!(target_os = "macos"),
+            traffic_light_position: cfg!(target_os = "macos").then_some(point(px(16.), px(16.))),
         }),
-        app_owns_titlebar_drag: true,
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
         ..Default::default()
     };
     let p = project.clone();

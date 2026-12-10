@@ -65,13 +65,14 @@ pub fn decl_icon(kind: DeclKind, lang: Lang) -> &'static str {
         (Lang::Kotlin, DeclKind::Function) => "functionKotlin",
         (Lang::Kotlin, DeclKind::Property) => "fieldValueKotlin",
         (_, DeclKind::Object) => "objectKotlin",
-        (_, DeclKind::Class) => "class",
+        (_, DeclKind::Class | DeclKind::Struct | DeclKind::Record) => "class",
+        (_, DeclKind::Delegate) => "typeAlias",
         (_, DeclKind::Interface) => "interface",
         (_, DeclKind::Enum) => "enum",
         (_, DeclKind::Annotation) => "annotation",
         (_, DeclKind::TypeAlias) => "typeAlias",
         (_, DeclKind::Component) => "vue",
-        (Lang::Java, DeclKind::Function) => "method",
+        (Lang::Java | Lang::CSharp, DeclKind::Function) => "method",
         (_, DeclKind::Function) => "function",
         (Lang::Java, DeclKind::Property) => "field",
         (_, DeclKind::Property) => "property",
@@ -98,6 +99,9 @@ pub fn file_icon(index: &Index, file: FileId) -> &'static str {
             }
         }
         Lang::TypeScript | Lang::Tsx => "typeScript",
+        Lang::CSharp => info.decls.clone().map(|d| index.decl(d))
+            .find(|d| d.container.is_none() && d.kind.is_type())
+            .map_or("text", |d| decl_icon(d.kind, Lang::CSharp)),
         Lang::Vue => "vue",
     }
 }

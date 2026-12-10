@@ -71,7 +71,7 @@ pub fn open_folder_dialog(cx: &mut App) {
         _ = cx.update(|cx| {
             cx.global_mut::<State>().choosing_project = false;
             match root {
-                Some(root) => crate::open_request(launch::Request { target: Some(root.canonicalize().unwrap_or(root)), ..Default::default() }, cx),
+                Some(root) => crate::open_request(launch::Request { target: Some(dunce::canonicalize(&root).unwrap_or(root)), ..Default::default() }, cx),
                 None if cx.windows().is_empty() => exit(cx),
                 None => {},
             }
