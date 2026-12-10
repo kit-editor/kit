@@ -129,8 +129,8 @@ Een ontwikkelbuild kan handmatig via Actions worden gestart en wordt niet als up
 ### Installeren zonder broncode of ontwikkeltools
 
 Open [de laatste release](https://github.com/kit-editor/kit/releases/latest) en download
-`Kit-macos-arm64.dmg` (Apple Silicon, macOS 13 of nieuwer). Omdat de repository privé is, moet je
-bij GitHub aangemeld zijn met leestoegang. Open de DMG, sleep Kit naar Applications en werp de
+`Kit-macos-arm64.dmg` (Apple Silicon, macOS 13 of nieuwer). De release is publiek beschikbaar.
+Open de DMG, sleep Kit naar Applications en werp de
 schijfkopie uit. Start Kit vanuit Applications; Rust, Git en een clone van de repository zijn
 niet nodig voor de installatie. De app en de DMG zijn ondertekend en door Apple genotariseerd.
 De ZIP blijft beschikbaar voor Kit's automatische updater en als alternatief voor handmatige
@@ -139,7 +139,7 @@ installatie. De optionele `kit`/`trae`-terminalcommando's worden niet door de DM
 ### Eenmalige configuratie door een repo-admin
 
 In [Settings → Secrets and variables → Actions](https://github.com/kit-editor/kit/settings/secrets/actions)
-van de private repository `kit-editor/kit`:
+van de repository `kit-editor/kit`:
 
 | Type | Naam | Inhoud |
 |---|---|---|
@@ -159,7 +159,7 @@ publiceert de workflow geen release. De API-key en certificaat mogen nooit in Gi
 
 1. Verhoog `version` onder `[workspace.package]` in `Cargo.toml` alleen voor een bewuste release
    (niet bij gewone wijzigingen of lokale installaties) en werk `Cargo.lock` bij
-   (`cargo check -p kit-app`); commit de versie op `main`.
+   (`cargo check -p kit-app`); commit en push de versie op `main`.
 2. Maak een tag met exact die versie, bijvoorbeeld `git tag -a v0.1.2 -m 'Kit 0.1.2'`, en push
    die tag met `git push origin v0.1.2`.
 3. Controleer [Actions](https://github.com/kit-editor/kit/actions) en [Releases](https://github.com/kit-editor/kit/releases).
@@ -171,12 +171,12 @@ publiceert de workflow geen release. De API-key en certificaat mogen nooit in Gi
 
 Kit controleert bij het opstarten en daarna om de zes uur, of op verzoek via **Help → Check for
 updates**. Links van Settings staat het downloadicoon: een stip betekent dat er een nieuwere
-stabiele versie is, een cirkel toont de werkelijke downloadpercentages. Na verificatie kiest de
+stabiele versie is, en de knop vult van links naar rechts volgens het werkelijke downloadpercentage. Na verificatie kiest de
 gebruiker **Restart to update**; Kit verwisselt de twee appbundles atomair op hetzelfde volume en
 start de nieuwe versie nadat het oude proces gestopt is. De instellingen, reviews, werkruimtes en
 `kit`/`trae`-shims blijven ongemoeid. Het applicatiepad moet schrijfbaar zijn voor de gebruiker.
 
-De private GitHub-repository vereist leestoegang: Kit gebruikt eerst anonieme toegang en anders de
+Kit gebruikt anonieme toegang tot de publieke GitHub-repository en valt indien nodig terug op de
 bestaande Git-credentialhelper (op macOS doorgaans `osxkeychain`). Een eventueel afzonderlijk
 read-only GitHub-token kan voor een opdracht via `KIT_UPDATE_TOKEN` worden aangeleverd; het wordt
 niet in settings, URL's of logs opgeslagen. Er is geen token in de binary ingebakken.

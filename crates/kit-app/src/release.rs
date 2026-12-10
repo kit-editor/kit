@@ -66,7 +66,7 @@ fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
 }
 
-/// The repository is private. Use the user's existing GitHub credential helper, without
+/// If anonymous access is unavailable, use the user's existing GitHub credential helper, without
 /// prompting or putting credentials in arguments, logs, settings, or the release URL.
 fn credential() -> Option<String> {
     if let Ok(token) = std::env::var("KIT_UPDATE_TOKEN") {
@@ -122,7 +122,7 @@ fn get(url: &str, token: Option<&str>, accept: &str, output: &Path, limit: u64, 
 
 const JSON: &str = "application/vnd.github+json";
 
-/// Try public access first; fall back to the Git credential helper for the private repo.
+/// Try public access first; fall back to the Git credential helper when necessary.
 /// An accessible repository with no published releases is not an error.
 pub fn check() -> Result<Option<Release>> {
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
