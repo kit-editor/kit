@@ -71,7 +71,11 @@ impl Indexes {
         let mut workspace = Slot::new(canonical(&project.root), members, None);
         workspace.building = true;
         let (tx, rx) = unbounded();
-        let watcher = watcher(tx).inspect_err(|e| eprintln!("kit: no file watcher: {e}")).ok();
+        // Native events cannot wake a headless GPUI test's single-threaded scheduler.
+        // The watcher itself is exercised with a real filesystem and channel below.
+        let watcher = if cfg!(test) { None } else {
+            watcher(workspace.root.clone(), tx).inspect_err(|e| eprintln!("kit: no file watcher: {e}")).ok()
+        };
         let mut this = Self { slots: vec![workspace], watcher, _events: KitApp::watch_files(rx, window, cx) };
         this.watch(WORKSPACE);
         this
@@ -99,13 +103,6 @@ impl Indexes {
         self.slots.get(ix.0 as usize)?.label.as_ref()
     }
 
-    /// Headless UI tests use a deterministic executor that cannot be woken by
-    /// the native filesystem watcher thread.
-    #[cfg(test)]
-    pub(super) fn stop_watching(&mut self) {
-        self.watcher = None;
-    }
-
     fn watch(&mut self, ix: IndexId) {
         let (Some(watcher), Some(slot)) = (self.watcher.as_mut(), self.slots.get(ix.0 as usize)) else { return };
         let folders = if slot.members.is_empty() { std::slice::from_ref(&slot.root) } else { slot.members.as_slice() };
@@ -127,14 +124,18 @@ fn git_status_event(path: &Path) -> bool {
         || rel.starts_with("refs/heads")
 }
 
-/// A watcher that sends source changes and Git status changes under what it watches.
-fn watcher(tx: UnboundedSender<Vec<PathBuf>>) -> notify::Result<notify::RecommendedWatcher> {
+/// Changes to any working file can affect Git status. Discard build churn and Git's
+/// internal bookkeeping before queueing events. Other worktrees only feed the code index.
+fn watcher(workspace: PathBuf, tx: UnboundedSender<Vec<PathBuf>>) -> notify::Result<notify::RecommendedWatcher> {
     notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else { return };
         if matches!(event.kind, EventKind::Access(_)) {
             return;
         }
-        let paths: Vec<PathBuf> = event.paths.into_iter().filter(|p| kit_index::Lang::from_path(p).is_some() || git_status_event(p)).collect();
+        let paths: Vec<PathBuf> = event.paths.into_iter().filter(|path| match path.strip_prefix(&workspace) {
+            Ok(relative) => git_status_event(relative) || !relative.iter().any(kit_index::is_skipped_dir),
+            Err(_) => kit_index::Lang::from_path(path).is_some(),
+        }).collect();
         if !paths.is_empty() {
             _ = tx.unbounded_send(paths);
         }
@@ -166,7 +167,7 @@ impl KitApp {
             .filter(|&i| paths.iter().any(|p| self.indexes.slots[i].covers(p)))
             .map(|i| IndexId(i as u16))
             .collect();
-        if hit.contains(&WORKSPACE) || paths.iter().any(|p| self.indexes.slots[0].contains(p) && git_status_event(p)) {
+        if paths.iter().any(|p| self.indexes.slots[0].contains(p)) {
             self.refresh_changed_files(cx);
         }
         for ix in hit {
@@ -296,7 +297,7 @@ mod tests {
         let root = tmp.canonicalize().unwrap();
         let slot = Slot::new(root.clone(), Vec::new(), None);
         let (tx, mut rx) = unbounded();
-        let mut w = watcher(tx).unwrap();
+        let mut w = watcher(root.clone(), tx).unwrap();
         // As the app does: the slot's own (canonical) root, which events then start with.
         w.watch(&slot.root, RecursiveMode::Recursive).unwrap();
         std::thread::sleep(Duration::from_millis(300));
@@ -304,16 +305,18 @@ mod tests {
         std::fs::write(tmp.join("notes.txt"), "x").unwrap();
         std::fs::write(tmp.join("src/A.kt"), "class A").unwrap();
 
-        let mut covered = Vec::new();
+        let mut events = Vec::new();
+        let received = |events: &[PathBuf], suffix: &str| events.iter().any(|p| p.ends_with(suffix));
         let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline && !covered.iter().any(|p: &PathBuf| p.ends_with("src/A.kt")) {
+        while Instant::now() < deadline && !(received(&events, "src/A.kt") && received(&events, "notes.txt")) {
             while let Ok(paths) = rx.try_recv() {
-                covered.extend(paths.into_iter().filter(|p| slot.covers(p)));
+                events.extend(paths);
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(covered.iter().any(|p| p.ends_with("src/A.kt")), "the save arrives: {covered:?}");
-        assert!(!covered.iter().any(|p| p.ends_with("build/Generated.kt")), "build output does not count");
+        assert!(received(&events, "src/A.kt") && slot.covers(&root.join("src/A.kt")));
+        assert!(received(&events, "notes.txt") && !slot.covers(&root.join("notes.txt")), "refresh Git without reindexing");
+        assert!(!received(&events, "build/Generated.kt"), "build output does not trigger a refresh");
         _ = std::fs::remove_dir_all(&tmp);
     }
 }

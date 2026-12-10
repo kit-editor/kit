@@ -107,7 +107,6 @@ pub fn file_icon(index: &Index, file: FileId) -> &'static str {
 }
 
 /// Icon by file name only, for files outside the index.
-#[allow(dead_code)] // used once the tree shows non-indexed files
 pub fn ext_icon(path: &Path) -> &'static str {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if name == "Dockerfile" || name.starts_with("Dockerfile.") {

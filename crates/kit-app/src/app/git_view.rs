@@ -44,9 +44,11 @@ impl RepoSummary {
 }
 
 pub struct DiffTab {
-    pub worktree: Worktree,
+    pub worktree: PathBuf,
+    pub worktree_label: String,
     pub change: Change,
-    pub(super) against: Against,
+    /// The version-control picker's comparison. The file tree always shows local changes.
+    pub(super) against: Option<Against>,
     pub(super) state: Entity<DiffState>,
     pub(super) patch: Option<String>,
     /// The index its files resolve in: the workspace's, or the worktree's own.
@@ -61,11 +63,11 @@ pub struct DiffTab {
 
 impl DiffTab {
     pub(super) fn abs_path(&self) -> PathBuf {
-        self.worktree.path.join(&self.change.path)
+        self.worktree.join(&self.change.path)
     }
 
     fn same(&self, wt: &Path, path: &str) -> bool {
-        self.worktree.path == wt && self.change.path == path
+        self.worktree == wt && self.change.path == path
     }
 }
 
@@ -126,19 +128,6 @@ impl GitView {
 }
 
 impl KitApp {
-    /// The repositories of this project: a workspace's members, else the repos in (or
-    /// holding) the folder.
-    pub(super) fn git_repos(&self) -> Vec<PathBuf> {
-        if !self.project.members.is_empty() {
-            return self.project.members.clone();
-        }
-        let repos = crate::project::repos_in(&self.project.root);
-        if !repos.is_empty() {
-            return repos;
-        }
-        self.project.root.ancestors().find(|d| d.join(".git").exists()).map(|d| vec![d.to_path_buf()]).unwrap_or_default()
-    }
-
     fn selected_repo(&self) -> Option<&RepoSummary> {
         let path = self.git.repo.as_ref()?;
         self.git.repos.iter().find(|r| &r.path == path)
@@ -162,7 +151,7 @@ impl KitApp {
     /// Re-read every repository (worktrees and their changes), then the open diffs. Runs
     /// when the view opens, the window comes back, or on request.
     pub(super) fn git_refresh(&mut self, cx: &mut Context<Self>) {
-        let repos = self.git_repos();
+        let repos = self.project.git_repos();
         let classifier = Arc::new(Classifier::new(&self.settings.git));
         let base = self.git.base.clone();
         self.git.loading = true;
@@ -255,15 +244,25 @@ impl KitApp {
 
     /// The tab for `change` in `wt`, opened if needed, and made the active one.
     pub(super) fn add_diff_in(&mut self, wt: Worktree, change: Change, cx: &mut Context<Self>) -> usize {
-        if let Some(ix) = self.tabs.iter().position(|t| t.diff().is_some_and(|tab| tab.same(&wt.path, &change.path))) {
-            self.mark_tab_active(ix);
-            return ix;
-        }
         let ix = self.index_for_worktree(&wt, cx);
         let against = self.against_in(&wt.path);
+        let label = wt.label();
+        self.add_diff_tab(wt.path, label, change, Some(against), ix, cx)
+    }
+
+    pub(super) fn add_diff_tab(&mut self, worktree: PathBuf, worktree_label: String, change: Change,
+                               against: Option<Against>, ix: IndexId, cx: &mut Context<Self>) -> usize {
+        if let Some(at) = self.tabs.iter().position(|t| t.diff().is_some_and(|tab| tab.same(&worktree, &change.path))) {
+            let tab = self.tabs[at].diff_mut().unwrap();
+            let reload = tab.against != against || tab.change != change;
+            (tab.change, tab.against, tab.ix, tab.worktree_label) = (change, against, ix, worktree_label);
+            if reload { self.load_diff(at, cx); }
+            self.mark_tab_active(at);
+            return at;
+        }
         let mode = self.diff_mode();
         let state = cx.new(|cx| DiffState::new(Vec::new(), cx).with_mode(mode).with_context_lines(Some(3)));
-        let at = self.insert_tab(TabKind::Change(DiffTab { worktree: wt, change, against, state, patch: None, ix, scroll_to: None, sources: Default::default(), message: None, _load: Task::ready(()) }));
+        let at = self.insert_tab(TabKind::Change(DiffTab { worktree, worktree_label, change, against, state, patch: None, ix, scroll_to: None, sources: Default::default(), message: None, _load: Task::ready(()) }));
         self.load_diff(at, cx);
         self.mark_tab_active(at);
         cx.notify();
@@ -272,10 +271,15 @@ impl KitApp {
 
     fn load_diff(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(ix).and_then(OpenTab::diff_mut) else { return };
-        let (dir, change, against) = (tab.worktree.path.clone(), tab.change.clone(), tab.against.clone());
+        let (dir, change, against) = (tab.worktree.clone(), tab.change.clone(), tab.against.clone());
         let state = tab.state.downgrade();
         tab._load = cx.spawn(async move |this, cx| {
-            let patch = cx.background_spawn(async move { git::patch(&dir, &change, &against) }).await;
+            let patch = cx.background_spawn(async move {
+                match against {
+                    Some(base) => git::patch(&dir, &change, &base),
+                    None => git::local_patch(&dir, &change),
+                }
+            }).await;
             _ = this.update(cx, |this, cx| {
                 let Some(tab) = this.tabs.iter_mut().filter_map(OpenTab::diff_mut).find(|t| t.state.downgrade() == state) else { return };
                 match patch {
@@ -285,7 +289,7 @@ impl KitApp {
                         match DiffFile::parse(&p) {
                             Ok(files) => {
                                 tab.message = if files.is_empty() {
-                                    Some(match &tab.against.branch {
+                                    Some(match tab.against.as_ref().and_then(|a| a.branch.as_ref()) {
                                         Some(b) => tf!("No changes since {branch} anymore", branch = b).into(),
                                         None => t("No changes against HEAD anymore").into(),
                                     })
@@ -311,7 +315,10 @@ impl KitApp {
                         tab.patch = Some(p);
                         tab.sources = Default::default();
                     }
-                    Err(e) => tab.message = Some(e.into()),
+                    Err(e) => {
+                        tab.patch = None;
+                        tab.message = Some(e.into());
+                    }
                 }
                 cx.notify();
             });
@@ -323,12 +330,26 @@ impl KitApp {
     /// left the list keeps its tab.
     fn git_reload_tabs(&mut self, cx: &mut Context<Self>) {
         for ix in 0..self.tabs.len() {
-            let Some(tab) = self.tabs[ix].diff() else { continue };
-            let changes = self.git.repos.iter().flat_map(|r| r.worktrees.iter()).find(|(w, _)| w.path == tab.worktree.path).and_then(|(_, c)| c.as_ref().ok());
+            let Some(tab) = self.tabs[ix].diff().filter(|tab| tab.against.is_some()) else { continue };
+            let changes = self.git.repos.iter().flat_map(|r| r.worktrees.iter()).find(|(w, _)| w.path == tab.worktree).and_then(|(_, c)| c.as_ref().ok());
             let fresh = changes.and_then(|c| Some((c.files.iter().chain(&c.unversioned).find(|f| f.path == tab.change.path)?.clone(), c.against.clone())));
             if let Some((change, against)) = fresh {
                 let tab = self.tabs[ix].diff_mut().unwrap();
-                (tab.change, tab.against) = (change, against);
+                (tab.change, tab.against) = (change, Some(against));
+            }
+            self.load_diff(ix, cx);
+        }
+    }
+
+    pub(super) fn refresh_local_diff_tabs(&mut self, cx: &mut Context<Self>) {
+        for ix in 0..self.tabs.len() {
+            let Some(tab) = self.tabs[ix].diff_mut().filter(|tab| tab.against.is_none()) else { continue };
+            if let Some(change) = self.changed_files.statuses.change(&tab.worktree, &tab.abs_path()) {
+                tab.change = change;
+            } else {
+                // A formerly untracked path may now be committed or gone.
+                tab.change.status = Status::Modified;
+                tab.change.old_path = None;
             }
             self.load_diff(ix, cx);
         }
@@ -627,7 +648,8 @@ impl KitApp {
         let wt = self.git.worktree.clone();
         let total = files.len();
         for change in files.into_iter().take(MAX_LISTED) {
-            let selected = active.is_some_and(|t| Some(&t.worktree.path) == wt.as_ref() && t.change.path == change.path);
+            let selected = active.is_some_and(|t| Some(&t.worktree) == wt.as_ref() && t.change.path == change.path
+                && (t.against.is_some() || self.git.base == Base::Head));
             list = list.child(self.change_row(change, selected, nested, cx));
         }
         if total > MAX_LISTED {

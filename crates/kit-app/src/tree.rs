@@ -13,15 +13,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Default)]
 struct Dir {
     dirs: BTreeMap<String, Dir>,
-    files: Vec<(String, String, FileId)>, // (label, id, file)
+    files: Vec<(String, String, Option<FileId>)>, // (label, id, indexed file)
 }
 
+#[derive(Default)]
 pub struct Tree {
     pub items: Vec<TreeItem>,
     /// Tree item id → icon name.
     pub icons: HashMap<SharedString, &'static str>,
     /// Tree item id (root-relative path) → file.
     pub files: HashMap<SharedString, FileId>,
+    /// Top-level row → folder whose changes it summarizes. A compact row starts at its first folder.
+    pub top_level_folders: HashMap<SharedString, PathBuf>,
 }
 
 const SOURCE_SETS: &[&str] = &["main", "test", "testFixtures", "integrationTest"];
@@ -55,6 +58,34 @@ pub fn in_test_folder(id: &str) -> bool {
 }
 
 pub fn build(index: &Index, members: &[PathBuf]) -> Tree {
+    let paths = index.files.iter().enumerate().filter(|(_, file)| !file.gone)
+        .map(|(id, file)| (file.path.as_path(), Some(id as FileId)));
+    build_paths(index, members, paths, true, &|path, in_source| {
+        if in_source { return None; }
+        source_root(path).or_else(|| is_module(index, path).then_some("module"))
+    })
+}
+
+/// Build from the Git snapshot, including paths the source index cannot supply.
+/// Reuse the workspace's folder boundaries and icons without probing the working tree.
+pub fn build_changed(index: &Index, members: &[PathBuf], workspace: &Tree, changes: &crate::git::TreeStatuses) -> Tree {
+    let paths = changes.files.iter().filter_map(|(absolute, status)| {
+        let relative = absolute.strip_prefix(&index.root).ok()?;
+        let file = if *status == crate::git::Status::Deleted { None } else {
+            workspace.files.get(path_id(relative).as_str()).copied()
+        };
+        Some((relative, file))
+    });
+    build_paths(index, members, paths, false, &|path, in_source| {
+        workspace.icons.get(format!("dir:{path}").as_str()).copied()
+            .or_else(|| if in_source { None } else { source_root(path) })
+    })
+}
+
+fn build_paths<'a>(
+    index: &Index, members: &[PathBuf], paths: impl Iterator<Item = (&'a Path, Option<FileId>)>,
+    include_empty_repos: bool, folder_icon: &impl Fn(&str, bool) -> Option<&'static str>,
+) -> Tree {
     let mut root = Dir::default();
     let mut repos = BTreeMap::new();
     for member in members {
@@ -62,32 +93,33 @@ pub fn build(index: &Index, members: &[PathBuf]) -> Tree {
             repos.insert(relative, Dir::default());
         }
     }
-    for (fid, f) in index.files.iter().enumerate().filter(|(_, f)| !f.gone) {
-        let path = path_id(&f.path);
+    for (path, file) in paths {
         // Nested workspace members own their files independently of their parent repo.
-        let owner = if repos.is_empty() { None } else { f.path.ancestors().skip(1).find(|p| repos.contains_key(p)) };
+        let owner = if repos.is_empty() { None } else { path.ancestors().skip(1).find(|p| repos.contains_key(p)) };
         let (mut d, relative) = match owner {
-            Some(repo) => (repos.get_mut(repo).unwrap(), f.path.strip_prefix(repo).unwrap()),
-            None => (&mut root, f.path.as_path()),
+            Some(repo) => (repos.get_mut(repo).unwrap(), path.strip_prefix(repo).unwrap()),
+            None => (&mut root, path),
         };
         for part in relative.parent().into_iter().flat_map(Path::iter) {
             d = d.dirs.entry(part.to_string_lossy().into_owned()).or_default();
         }
-        let file = relative.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        d.files.push((file, path, fid as FileId));
+        let name = relative.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        d.files.push((name, path_id(path), file));
     }
-    let mut tree = Tree { items: Vec::new(), icons: HashMap::new(), files: HashMap::new() };
-    tree.items = to_items(index, &root, "", false, &mut tree);
+    let mut tree = Tree::default();
+    tree.items = to_items(index, &root, "", false, Some(&index.root), folder_icon, &mut tree);
     for (repo, dir) in repos {
+        if !include_empty_repos && dir.dirs.is_empty() && dir.files.is_empty() { continue; }
         let relative = path_id(repo);
         let prefix = if relative.is_empty() { String::new() } else { format!("{relative}/") };
-        let children = to_items(index, &dir, &prefix, false, &mut tree);
-        let id: SharedString = format!("dir:{relative}").into();
         let full = index.root.join(repo);
+        let children = to_items(index, &dir, &prefix, false, Some(&full), folder_icon, &mut tree);
+        let id: SharedString = format!("dir:{relative}").into();
         let basename = full.file_name();
         let ambiguous = members.iter().filter(|m| m.file_name() == basename).count() > 1;
         let label = if ambiguous { relative } else { basename.unwrap_or_default().to_string_lossy().into_owned() };
         tree.icons.insert(id.clone(), "module");
+        tree.top_level_folders.insert(id.clone(), full);
         tree.items.push(TreeItem::new(id, label).children(children));
     }
     tree
@@ -147,47 +179,48 @@ fn is_module(index: &Index, path: &str) -> bool {
     ["build.gradle.kts", "build.gradle", "pom.xml", "package.json"].iter().any(|f| dir.join(f).is_file())
 }
 
-fn to_items(index: &Index, d: &Dir, prefix: &str, in_source: bool, tree: &mut Tree) -> Vec<TreeItem> {
+fn to_items(index: &Index, d: &Dir, prefix: &str, in_source: bool, top_level: Option<&Path>,
+            folder_icon: &impl Fn(&str, bool) -> Option<&'static str>, tree: &mut Tree) -> Vec<TreeItem> {
     let mut out = Vec::new();
     for (name, sub) in &d.dirs {
         let mut label = name.clone();
         let mut path = format!("{prefix}{name}");
         let mut cur = sub;
-        let mut root_icon = (!in_source).then(|| source_root(&path)).flatten();
+        let mut boundary = folder_icon(&path, in_source);
         // Collapse single-child chains (IntelliJ "compact middle packages"), but stop at a
         // source root so `src/main/kotlin` and the package below it stay separate rows.
-        while root_icon.is_none() && cur.files.is_empty() && cur.dirs.len() == 1 && (in_source || !is_module(index, &path)) {
+        while boundary.is_none() && cur.files.is_empty() && cur.dirs.len() == 1 {
             let (n, s) = cur.dirs.iter().next().unwrap();
             label = if in_source { format!("{label}.{n}") } else { format!("{label}/{n}") };
             path = format!("{path}/{n}");
             cur = s;
-            if !in_source {
-                root_icon = source_root(&path);
-            }
+            boundary = folder_icon(&path, in_source);
         }
-        let icon = match root_icon {
-            Some(i) => i,
-            None if in_source => "package",
-            None if is_module(index, &path) => "module",
-            None => "folder",
-        };
+        let icon = boundary.unwrap_or(if in_source { "package" } else { "folder" });
         let id: SharedString = format!("dir:{path}").into();
         tree.icons.insert(id.clone(), icon);
-        let children = to_items(index, cur, &format!("{path}/"), in_source || root_icon.is_some(), tree);
+        if let Some(root) = top_level {
+            tree.top_level_folders.insert(id.clone(), root.join(name));
+        }
+        let in_source = in_source || matches!(icon, "sourceRoot" | "testRoot" | "resourcesRoot");
+        let children = to_items(index, cur, &format!("{path}/"), in_source, None, folder_icon, tree);
         out.push(TreeItem::new(id, label).children(children));
     }
     let mut files = d.files.clone();
     files.sort();
-    for (label, id, fid) in files {
+    for (mut label, id, file) in files {
         let id: SharedString = id.into();
-        let icon = icons::file_icon(index, fid);
-        // Like IntelliJ: a file that *is* one class is shown as that class, without extension.
-        let label = match (icon, label.rsplit_once('.')) {
-            ("kotlin" | "kotlinScript" | "kotlinGradleScript" | "java" | "typeScript" | "vue", _) | (_, None) => label,
-            (_, Some((stem, _))) => stem.to_string(),
+        let icon = if let Some(fid) = file {
+            let icon = icons::file_icon(index, fid);
+            // A file representing a single class is shown as that class.
+            if !matches!(icon, "kotlin" | "kotlinScript" | "kotlinGradleScript" | "java" | "typeScript" | "vue")
+                && let Some(dot) = label.rfind('.') { label.truncate(dot); }
+            tree.files.insert(id.clone(), fid);
+            icon
+        } else {
+            icons::ext_icon(Path::new(id.as_ref()))
         };
         tree.icons.insert(id.clone(), icon);
-        tree.files.insert(id.clone(), fid);
         out.push(TreeItem::new(id, label));
     }
     out
@@ -293,14 +326,17 @@ pub fn visible_items(all: &[TreeItem], rules: &[FolderRule]) -> Vec<TreeItem> {
     items
 }
 
-/// Retain matching files and precisely the folders needed to reach them.
-pub fn matching_files(items: Vec<TreeItem>, matches: &impl Fn(&SharedString) -> bool) -> Vec<TreeItem> {
+/// Retain matching files and their ancestors.
+pub fn matching_files(
+    items: Vec<TreeItem>,
+    matches_file: &impl Fn(&SharedString) -> bool,
+) -> Vec<TreeItem> {
     items.into_iter().filter_map(|mut item| {
         if item.id.starts_with("dir:") {
-            item.children = matching_files(item.children, matches);
+            item.children = matching_files(item.children, matches_file);
             (!item.children.is_empty()).then_some(item)
         } else {
-            matches(&item.id).then_some(item)
+            matches_file(&item.id).then_some(item)
         }
     }).collect()
 }
@@ -417,6 +453,22 @@ mod tests {
         assert_eq!(ordered(RepoSort::Alphabetical), ["alpha", "Beta", "zoo"]);
         assert_eq!(ordered(RepoSort::LastUpdated), ["Beta", "zoo", "alpha"]);
         assert_eq!(ordered(RepoSort::Manual), ["zoo", "Beta", "alpha"]);
+    }
+
+    #[test]
+    fn compact_top_level_rows_summarize_the_whole_folder_in_projects_and_workspaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let module = root.join("awen-graph");
+        let package = module.join("src/main/kotlin/be/example");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("Graph.kt"), "package be.example\nclass Graph").unwrap();
+        let index = Index::build(&root).unwrap();
+        let compact: SharedString = "dir:awen-graph/src/main/kotlin".into();
+        let project = build(&index, &[]);
+        assert_eq!(project.top_level_folders, [(compact.clone(), module.clone())].into());
+        let workspace = build(&index, std::slice::from_ref(&root));
+        assert_eq!(workspace.top_level_folders, [(compact, module), ("dir:".into(), root)].into());
     }
 
     #[test]

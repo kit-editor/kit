@@ -120,7 +120,7 @@ impl KitApp {
         let Target::Decl(d) = target else { return false };
         let (Some(index), Some(tab)) = (self.indexes.get(src.file.ix), self.active_diff()) else { return false };
         let d = index.decl(*d);
-        let Some((wt, change)) = self.git.change_at(&tab.worktree.path, &index.abs_path(d.file)) else { return false };
+        let Some((wt, change)) = self.git.change_at(&tab.worktree, &index.abs_path(d.file)) else { return false };
         let line = d.line as usize + 1;
         let ix = self.add_diff_in(wt, change, cx);
         let tab = self.tabs[ix].diff_mut().expect("diff tab");

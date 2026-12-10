@@ -277,9 +277,9 @@ impl KitApp {
                     match &branch { Some(branch) => format!("{path} @ {branch}").into(), None => path.clone().into() }),
                 TabKind::Change(tab) => {
                     let color = git_view::status_color(tab.change.status, cx);
-                    let since = tab.against.branch.as_ref().map(|b| format!("\n{}", tf!("Since {branch}", branch = b))).unwrap_or_default();
+                    let since = tab.against.as_ref().and_then(|a| a.branch.as_ref()).map(|b| format!("\n{}", tf!("Since {branch}", branch = b))).unwrap_or_default();
                     (Icon::new(Lucide::GitCompare).small().text_color(color).into_any_element(), Some(color),
-                        format!("{}: {}\n{} — {}{since}", tab.change.status.describe(), tab.change.path, tab.worktree.label(), tab.worktree.path.display()).into())
+                        format!("{}: {}\n{} — {}{since}", tab.change.status.describe(), tab.change.path, tab.worktree_label, tab.worktree.display()).into())
                 }
             };
             let theme = cx.theme();

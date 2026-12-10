@@ -370,11 +370,7 @@ mod tests {
             crate::bind_keys(cx);
             cx.set_global(crate::Projects::default());
             gpui_kit::open_window(WindowOptions { window_bounds: Some(WindowBounds::centered(None, size(px(1000.), px(650.)), cx)), ..Default::default() }, cx,
-                |window, cx| cx.new(|cx| {
-                    let mut app = KitApp::new(project, window, cx);
-                    app.indexes.stop_watching();
-                    app
-                })).unwrap()
+                |window, cx| cx.new(|cx| KitApp::new(project, window, cx))).unwrap()
         });
         cx.run_until_parked();
         let (editor, original_left) = cx.update_window(window, |_, window, cx| {

@@ -31,6 +31,14 @@ impl Project {
         self.root == other.root && self.members == other.members
     }
 
+    /// A workspace's checkouts, or the repositories in (or holding) an opened folder.
+    pub fn git_repos(&self) -> Vec<PathBuf> {
+        if !self.members.is_empty() { return self.members.clone(); }
+        let repos = repos_in(&self.root);
+        if !repos.is_empty() { return repos; }
+        self.root.ancestors().find(|dir| dir.join(".git").exists()).map(|dir| vec![dir.to_owned()]).unwrap_or_default()
+    }
+
     /// How specifically `path` belongs here: the depth of the deepest folder of this
     /// project holding it, so a single repo beats a workspace that also holds it.
     pub fn affinity(&self, path: &Path) -> Option<usize> {

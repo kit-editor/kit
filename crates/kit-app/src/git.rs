@@ -359,35 +359,122 @@ pub fn checkout_label(dir: &Path) -> Option<String> {
     run(dir, &["rev-parse", "--short", "HEAD"]).ok().map(|head| format!("@ {}", head.trim()))
 }
 
-/// Local file statuses for the code tree, staged or not, relative to HEAD. Unlike
-/// the diff list, the tree needs individual untracked files rather than folders.
-pub fn file_statuses(dir: &Path) -> Result<HashMap<PathBuf, Status>, String> {
-    let out = run(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--renames"])?;
-    Ok(parse_file_statuses(dir, &out))
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FolderChanges {
+    pub added: usize,
+    pub modified: usize,
+    pub removed: usize,
 }
 
-fn parse_file_statuses(dir: &Path, out: &str) -> HashMap<PathBuf, Status> {
-    let mut statuses = HashMap::new();
+impl FolderChanges {
+    pub fn total(self) -> usize {
+        self.added + self.modified + self.removed
+    }
+
+    fn record(&mut self, status: Status) {
+        match status {
+            Status::Added | Status::Untracked => self.added += 1,
+            Status::Modified | Status::Renamed | Status::Conflicted => self.modified += 1,
+            Status::Deleted => self.removed += 1,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct TreeStatuses {
+    /// Absolute paths shown in All Changed Files, including paths removed from disk.
+    pub files: HashMap<PathBuf, Status>,
+    /// Rename destination to its original checkout-relative path, for opening its diff.
+    pub original_paths: HashMap<PathBuf, String>,
+    /// Changed files in the checkout (or opened subfolder) and each direct child folder.
+    pub folder_counts: HashMap<PathBuf, FolderChanges>,
+}
+
+impl TreeStatuses {
+    pub fn folder_changes(&self, path: &Path) -> Option<FolderChanges> {
+        self.folder_counts.get(path).copied().filter(|changes| changes.total() > 0)
+    }
+
+    pub fn change(&self, checkout: &Path, path: &Path) -> Option<Change> {
+        Some(Change {
+            path: path.strip_prefix(checkout).ok()?.to_str()?.to_owned(),
+            old_path: self.original_paths.get(path).cloned(),
+            status: *self.files.get(path)?,
+            added: None, removed: None,
+        })
+    }
+}
+
+/// One status read supplies both file colours and folder counts, including untracked files.
+pub fn file_statuses(dir: &Path, project_root: &Path) -> Result<TreeStatuses, String> {
+    let out = run(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--renames"])?;
+    Ok(parse_file_statuses(dir, project_root, &out))
+}
+
+fn parse_file_statuses(dir: &Path, project_root: &Path, out: &str) -> TreeStatuses {
+    let scope = project_root.strip_prefix(dir).unwrap_or(Path::new(""));
+    let mut total = FolderChanges::default();
+    let mut folders = HashMap::<_, FolderChanges>::new();
+    let mut files = HashMap::new();
+    let mut original_paths = HashMap::new();
+    let mut moved_out = Vec::new();
     let mut entries = out.split_terminator('\0');
     while let Some(entry) = entries.next() {
         let Some(code) = entry.get(..2) else { continue };
         let Some(path) = entry.get(3..) else { continue };
         // With -z, rename and copy records list the destination first, then the
         // original path in its own NUL-terminated field.
-        if code.contains(['R', 'C']) { entries.next(); }
+        let original = if code.contains(['R', 'C']) { entries.next().map(Path::new) } else { None };
         let status = match code {
             "??" => Status::Untracked,
             "!!" => continue,
             "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU" => Status::Conflicted,
-            // The tree only shows files that exist in the working copy.
-            _ if code.contains('D') => continue,
+            _ if code.contains('D') => Status::Deleted,
             _ if code.contains('R') => Status::Renamed,
             _ if code.contains(['A', 'C']) => Status::Added,
             _ => Status::Modified,
         };
-        statuses.insert(dir.join(path), status);
+        let path = Path::new(path);
+        if code.contains('R') && let Some(old) = original {
+            original_paths.insert(dir.join(path), old.to_string_lossy().into_owned());
+        }
+        // A staged deletion and its untracked replacement share one badge entry:
+        // keep the tracked Git change in the summary and the live file's colour in the tree.
+        if files.insert(dir.join(path), status).is_some() { continue; }
+        let destination = path.strip_prefix(scope).ok();
+        let source = original.filter(|_| code.contains('R')).and_then(|path| path.strip_prefix(scope).ok());
+        total.record(match (source, destination) {
+            (None, None) => continue,
+            (Some(_), None) => Status::Deleted,
+            (None, Some(_)) if status == Status::Renamed => Status::Added,
+            _ => status,
+        });
+        // A move within a folder is one modification. Across folders it leaves one
+        // and enters the other, while still counting only once at the checkout level.
+        let to = destination.and_then(top_folder);
+        let from = source.and_then(top_folder);
+        if let Some(folder) = to {
+            let change = if status == Status::Renamed && from != to { Status::Added } else { status };
+            folders.entry(folder).or_default().record(change);
+        }
+        if let Some(folder) = from && from != to {
+            folders.entry(folder).or_default().record(Status::Deleted);
+        }
+        // A move out of a summarized folder or the opened scope has a removal
+        // on its original side. Keep that row even if the whole directory is gone.
+        if let Some(source) = source && ((from.is_some() && from != to) || destination.is_none()) {
+            moved_out.push(dir.join(scope).join(source));
+        }
     }
-    statuses
+    for path in moved_out { files.entry(path).or_insert(Status::Deleted); }
+    let root = dir.join(scope);
+    let mut folder_counts: HashMap<_, _> = folders.into_iter().map(|(name, count)| (root.join(name), count)).collect();
+    folder_counts.insert(root, total);
+    TreeStatuses { files, original_paths, folder_counts }
+}
+
+fn top_folder(relative_file: &Path) -> Option<&std::ffi::OsStr> {
+    relative_file.parent()?.iter().next()
 }
 
 /// Lines of a text file up to 1 MB; `None` for larger or binary files.
@@ -448,6 +535,18 @@ fn parse_numstat(out: &str) -> Vec<(String, Option<u32>, Option<u32>)> {
 /// The patch of one changed file since `against`, with the whole file as context so the
 /// viewer can open up the unchanged stretches it folds.
 pub fn patch(wt: &Path, change: &Change, against: &Against) -> Result<String, String> {
+    patch_since(wt, change, Some(&against.rev))
+}
+
+/// Local status can list a staged addition whose working copy has already been
+/// removed. Its deleted contents then exist in the index, but never existed in HEAD.
+pub fn local_patch(wt: &Path, change: &Change) -> Result<String, String> {
+    if change.status == Status::Untracked { return patch_since(wt, change, None); }
+    let patch = patch_since(wt, change, Some(&head_or_empty(wt)))?;
+    if patch.is_empty() { patch_since(wt, change, None) } else { Ok(patch) }
+}
+
+fn patch_since(wt: &Path, change: &Change, revision: Option<&str>) -> Result<String, String> {
     if change.status == Status::Untracked && change.path.ends_with('/') {
         return Err(crate::t("An untracked folder: git shows the files in it once they are tracked.").into());
     }
@@ -456,7 +555,9 @@ pub fn patch(wt: &Path, change: &Change, against: &Against) -> Result<String, St
         let out = output(wt, &["diff", "--no-index", "--no-ext-diff", "--unified=1000000", "--", "/dev/null", &change.path]).map_err(|e| format!("git: {e}"))?;
         String::from_utf8_lossy(&out.stdout).into_owned()
     } else {
-        let mut args = vec!["diff", "--no-ext-diff", "-M", "--unified=1000000", against.rev.as_str(), "--", change.path.as_str()];
+        let mut args = vec!["--literal-pathspecs", "diff", "--no-ext-diff", "-M", "--unified=1000000"];
+        args.extend(revision);
+        args.extend(["--", change.path.as_str()]);
         if let Some(old) = &change.old_path {
             args.push(old);
         }
@@ -666,7 +767,7 @@ mod tests {
         sh(&repo, &["commit", "-qm", "first", "--allow-empty"]);
         sh(&repo, &["switch", "-qc", "feature/next"]);
         assert_eq!(checkout_label(&repo).as_deref(), Some("feature/next"));
-        assert!(file_statuses(&repo).unwrap().is_empty());
+        assert!(file_statuses(&repo, &repo).unwrap().files.is_empty());
 
         let wt = tmp.join("checkout");
         sh(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "main"]);
@@ -760,20 +861,22 @@ mod tests {
         assert_eq!((c.files[0].added, c.files[0].removed), (Some(2), Some(1)));
         assert_eq!(paths(&c.unversioned), [("New.kt".into(), Status::Untracked), ("build/".into(), Status::Untracked)]);
 
-        // The code view's changed-file filter uses individual paths, not collapsed
-        // untracked folders, ignores deleted files and never mixes two checkouts.
-        let status = file_statuses(&wt_path).unwrap();
-        let expected = [("A.kt", Status::Modified), ("B.kt", Status::Added), ("New.kt", Status::Untracked), ("build/a/1.txt", Status::Untracked)]
+        // The code tree lists individual Git paths in this checkout, including deleted files.
+        let status = file_statuses(&wt_path, &wt_path).unwrap();
+        let expected = [("A.kt", Status::Modified), ("B.kt", Status::Added), ("New.kt", Status::Untracked),
+            ("Old.kt", Status::Deleted), ("build/a/1.txt", Status::Untracked)]
             .into_iter().map(|(p, s)| (wt_path.join(p), s)).collect();
-        assert_eq!(status, expected);
-        assert!(file_statuses(&repo).unwrap().is_empty());
+        assert_eq!(status.files, expected);
+        assert_eq!(status.folder_counts[&wt_path], FolderChanges { added: 3, modified: 1, removed: 1 });
+        assert_eq!(status.folder_counts[&wt_path.join("build")].added, 1);
+        assert_eq!(file_statuses(&repo, &repo).unwrap().folder_counts[&repo].total(), 0);
         // A staged edit and an unstaged reversal still count as a changed file.
         sh(&wt_path, &["add", "A.kt"]);
         std::fs::write(wt_path.join("A.kt"), "class A\n").unwrap();
-        assert_eq!(file_statuses(&wt_path).unwrap().get(&wt_path.join("A.kt")), Some(&Status::Modified));
+        assert_eq!(file_statuses(&wt_path, &wt_path).unwrap().files.get(&wt_path.join("A.kt")), Some(&Status::Modified));
         // Editing a staged new file does not turn it blue.
         std::fs::write(wt_path.join("B.kt"), "class B2\n").unwrap();
-        assert_eq!(file_statuses(&wt_path).unwrap().get(&wt_path.join("B.kt")), Some(&Status::Added));
+        assert_eq!(file_statuses(&wt_path, &wt_path).unwrap().files.get(&wt_path.join("B.kt")), Some(&Status::Added));
 
         let wt = &wts[1].path;
         assert!(patch(wt, &c.files[1], &c.against).unwrap().contains("+class B"));
@@ -785,12 +888,57 @@ mod tests {
     #[test]
     fn code_tree_statuses_have_the_rename_destination_and_keep_conflicts() {
         let root = Path::new("/repo");
-        let statuses = parse_file_statuses(root, "RM new name.kt\0old name.kt\0UU conflict.kt\0AM staged.kt\0 D deleted.kt\0?? src/new\nfile.kt\0!! ignored.kt\0");
+        let statuses = parse_file_statuses(root, root, "RM new name.kt\0old name.kt\0UU conflict.kt\0AM staged.kt\0 D deleted.kt\0?? src/new\nfile.kt\0!! ignored.kt\0");
         let expected = [
             ("new name.kt", Status::Renamed), ("conflict.kt", Status::Conflicted),
-            ("staged.kt", Status::Added), ("src/new\nfile.kt", Status::Untracked),
+            ("staged.kt", Status::Added), ("deleted.kt", Status::Deleted), ("src/new\nfile.kt", Status::Untracked),
         ].into_iter().map(|(p, s)| (root.join(p), s)).collect();
-        assert_eq!(statuses, expected);
+        assert_eq!(statuses.files, expected);
+        assert_eq!(statuses.change(root, &root.join("new name.kt")).unwrap().old_path.as_deref(), Some("old name.kt"));
+        assert_eq!(statuses.folder_counts[root], FolderChanges { added: 2, modified: 2, removed: 1 });
+        assert_eq!(statuses.folder_counts[&root.join("src")], FolderChanges { added: 1, ..Default::default() });
+    }
+
+    #[test]
+    fn folder_counts_follow_moves_and_count_each_file_once_in_the_opened_subfolder() {
+        let repo = Path::new("/repo");
+        let scope = repo.join("modules");
+        let records = concat!(
+            "MM modules/api/src/A.kt\0 D modules/api/Deleted.kt\0",
+            "R  modules/web/New.kt\0modules/api/Old.kt\0",
+            "R  modules/web/Renamed.kt\0modules/web/Original.kt\0",
+            "C  modules/web/Copy.kt\0modules/api/A.kt\0",
+            "D  modules/web/replaced.txt\0?? modules/web/replaced.txt\0",
+            "R  elsewhere/Moved.kt\0modules/api/Moved.kt\0",
+            " M elsewhere/Ignore.kt\0!! modules/api/ignored.kt\0",
+        );
+        let statuses = parse_file_statuses(repo, &scope, records);
+        assert_eq!(statuses.folder_counts, [
+            (scope.clone(), FolderChanges { added: 1, modified: 3, removed: 3 }),
+            (scope.join("api"), FolderChanges { added: 0, modified: 1, removed: 3 }),
+            (scope.join("web"), FolderChanges { added: 2, modified: 1, removed: 1 }),
+        ].into());
+        assert_eq!(statuses.files[&scope.join("web/replaced.txt")], Status::Untracked);
+        assert_eq!(statuses.files[&scope.join("api/Moved.kt")], Status::Deleted);
+        assert_eq!(statuses.files[&scope.join("api/Old.kt")], Status::Deleted);
+        assert!(!statuses.files.contains_key(&scope.join("web/Original.kt")));
+    }
+
+    #[test]
+    fn local_patch_shows_the_index_contents_of_a_removed_staged_addition() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        sh(repo, &["init", "-q"]);
+        let path = repo.join("[a].txt");
+        std::fs::write(&path, "only in the index\n").unwrap();
+        std::fs::write(repo.join("a.txt"), "another file\n").unwrap();
+        sh(repo, &["add", "."]);
+        std::fs::remove_file(&path).unwrap();
+        let change = file_statuses(repo, repo).unwrap().change(repo, &path).unwrap();
+        assert_eq!(change.status, Status::Deleted);
+        let patch = local_patch(repo, &change).unwrap();
+        assert!(patch.contains("-only in the index"));
+        assert!(!patch.contains("another file"));
     }
 
     #[test]

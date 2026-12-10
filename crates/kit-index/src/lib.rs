@@ -202,6 +202,11 @@ const SKIP_DIRS: &[&str] = &[
     "generated",
 ];
 
+/// Dependency, build and metadata directories excluded from recursive project work.
+pub fn is_skipped_dir(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|n| SKIP_DIRS.contains(&n))
+}
+
 /// Whether a change to `path` can change an index: a source file outside the skipped
 /// and hidden folders.
 pub fn indexable(path: &Path) -> bool {
@@ -218,7 +223,7 @@ pub fn walk(root: &Path) -> Vec<PathBuf> {
             if !is_dir {
                 return true;
             }
-            if e.file_name().to_str().is_some_and(|n| SKIP_DIRS.contains(&n)) {
+            if is_skipped_dir(e.file_name()) {
                 return false;
             }
             // A nested linked git worktree (`.git` is a file) is a different checkout of

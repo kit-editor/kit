@@ -93,10 +93,9 @@ pub struct KitApp {
     commit_dates: HashMap<PathBuf, i64>,
     _commit_dates_task: Task<()>,
     _activation: Subscription,
-    tree_items: Vec<TreeItem>,
+    workspace_tree: Rc<crate::tree::Tree>,
+    active_file_tree: Rc<crate::tree::Tree>,
     repo_rows: Rc<HashMap<SharedString, PathBuf>>,
-    tree_icons: Rc<HashMap<SharedString, &'static str>>,
-    tree_files: Rc<HashMap<SharedString, FileId>>,
     palette: Entity<CommandState>,
     palette_mode: Mode,
     palette_entries: Vec<palette::Entry>,
@@ -219,10 +218,9 @@ impl KitApp {
             commit_dates: HashMap::new(),
             _commit_dates_task: Task::ready(()),
             _activation: activation,
-            tree_items: Vec::new(),
+            workspace_tree: Rc::default(),
+            active_file_tree: Rc::default(),
             repo_rows: Rc::default(),
-            tree_icons: Rc::default(),
-            tree_files: Rc::default(),
             palette,
             palette_mode: Mode::Class,
             palette_entries: Vec::new(),
@@ -282,7 +280,8 @@ impl KitApp {
         }
         // Back in the window (after an agent or a terminal touched the repo): re-read.
         this.git._activation = Some(cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if window.is_window_active() && (this.git_sidebar || this.tabs.iter().any(|t| t.diff().is_some())) && !this.settings_open {
+            let has_git_diff = this.tabs.iter().any(|t| t.diff().is_some_and(|d| d.against.is_some()));
+            if window.is_window_active() && (this.git_sidebar || has_git_diff) && !this.settings_open {
                 this.git_refresh(cx);
             }
         }));
@@ -305,13 +304,13 @@ impl KitApp {
                 self.refresh_commit_dates(cx);
                 self.recent = crate::recent_files::load().iter().filter_map(|path| {
                     let relative = dunce::simplified(path).strip_prefix(dunce::simplified(&index.root)).ok()?;
-                    self.tree_files.get(crate::tree::path_id(relative).as_str()).copied().map(FileRef::workspace)
+                    self.workspace_tree.files.get(crate::tree::path_id(relative).as_str()).copied().map(FileRef::workspace)
                 }).collect();
                 // Development aid: KIT_OPEN=path:line[,path:line…] opens files right after indexing.
                 for spec in std::env::var("KIT_OPEN").unwrap_or_default().split(',') {
                     let Some((path, line)) = spec.rsplit_once(':') else { continue };
                     let Ok(line) = line.parse::<u32>() else { continue };
-                    if let Some(&file) = self.tree_files.get(crate::tree::path_id(Path::new(path)).as_str()) {
+                    if let Some(&file) = self.workspace_tree.files.get(crate::tree::path_id(Path::new(path)).as_str()) {
                         self.jump(Loc { file: FileRef::workspace(file), line: line.saturating_sub(1), col: 0 }, window, cx);
                     }
                 }
@@ -732,29 +731,39 @@ impl KitApp {
 
     fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.index().cloned() else { return };
-        let expanded = crate::tree::expanded_ids(&self.tree_items);
+        let expanded = crate::tree::expanded_ids(&self.workspace_tree.items);
         let saved = self.settings.workspace_index(&self.project).map(|i| &self.settings.workspaces[i]);
         let members = if saved.is_some() { self.project.members.as_slice() } else { &[] };
         self.repo_rows = Rc::new(saved.map(|ws| crate::tree::repository_ids(&index.root, ws)).unwrap_or_default());
         let tree = crate::tree::build(&index, members);
         crate::tree::keep_expanded(&tree.items, &expanded);
-        self.tree_icons = Rc::new(tree.icons);
-        self.tree_files = Rc::new(tree.files);
-        self.tree_items = tree.items;
+        self.workspace_tree = Rc::new(tree);
         self.refresh_visible_tree(cx);
     }
 
     fn refresh_visible_tree(&mut self, cx: &mut Context<Self>) {
-        let items = self.file_view_items(crate::tree::visible_items(&self.tree_items, self.settings.folder_rules(&self.project)));
+        let workspace = self.settings.workspace_index(&self.project).map(|i| &self.settings.workspaces[i]);
+        self.active_file_tree = if self.file_view == file_views::FileView::Changed && let Some(index) = self.index() {
+            let members = if workspace.is_some() { self.project.members.as_slice() } else { &[] };
+            Rc::new(crate::tree::build_changed(index, members, &self.workspace_tree, &self.changed_files.statuses))
+        } else {
+            self.workspace_tree.clone()
+        };
+        let items = self.file_view_items(crate::tree::visible_items(&self.active_file_tree.items, self.settings.folder_rules(&self.project)));
         self.file_view_empty = items.is_empty();
-        if self.file_view == file_views::FileView::Packages {
+        if matches!(self.file_view, file_views::FileView::Packages | file_views::FileView::Changed) {
             let expanded: std::collections::HashSet<_> = self.sections.iter().map(|s| &s.tree).chain([&self.tree_state]).flat_map(|state| {
                 let state = state.read(cx);
-                (0..).map_while(|i| state.entry(i)).filter(|entry| entry.is_root()).flat_map(|entry| crate::tree::expanded_ids(std::slice::from_ref(entry.item()))).collect::<Vec<_>>()
+                let entries = (0..).map_while(|i| state.entry(i));
+                if self.file_view == file_views::FileView::Changed {
+                    // Entering from Workspace only needs the rows currently expanded on screen.
+                    entries.filter(|entry| entry.is_expanded()).map(|e| e.item().id.clone()).collect::<Vec<_>>()
+                } else {
+                    entries.filter(|entry| entry.is_root()).flat_map(|e| crate::tree::expanded_ids(std::slice::from_ref(e.item()))).collect()
+                }
             }).collect();
             crate::tree::keep_expanded(&items, &expanded);
         }
-        let workspace = self.settings.workspace_index(&self.project).map(|i| &self.settings.workspaces[i]);
         let selected = self.sections.iter().map(|section| &section.tree).chain([&self.tree_state])
             .find_map(|tree| tree.read(cx).selected_item().map(|item| item.id.clone()));
         self.sections.clear();
@@ -781,14 +790,14 @@ impl KitApp {
         use gpui_kit::component::menu::ContextMenuExt as _;
         let view = cx.entity();
         let menu_view = view.downgrade();
-        let folder_rows = self.tree_icons.clone();
         let repo_rows = self.repo_rows.clone();
-        let tree_icons = self.tree_icons.clone();
-        let tree_files = self.tree_files.clone();
+        let file_tree = self.active_file_tree.clone();
         let root = self.index().map(|index| index.root.clone());
         let statuses = self.changed_files.statuses.clone();
         let checkout_labels = self.changed_files.checkout_labels.clone();
         let project_view = self.file_view == file_views::FileView::Project;
+        let changed_view = self.file_view == file_views::FileView::Changed;
+        let show_folder_changes = project_view || changed_view;
         let scroll = state.read(cx).scroll_handle().clone();
         // Workspace sections are full-height trees inside one shared scroll area.
         // Standalone projects keep the virtual list's own scrollbar and bounce.
@@ -801,18 +810,21 @@ impl KitApp {
         let tree = gpui_kit::base::Tree::new(state).item(move |ix, entry, entry_state, _window, cx| {
             let item = entry.item();
             let test_folder = crate::tree::in_test_folder(&item.id);
-            let file = tree_files.get(&item.id).copied();
-            let file_path = file.and_then(|_| root.as_ref().map(|r| r.join(item.id.as_ref())));
-            let status = file_path.as_ref().and_then(|path| statuses.get(path).copied());
+            let file = file_tree.files.get(&item.id).copied();
+            let file_path = root.as_ref().filter(|_| file.is_some() || (changed_view && !entry.is_folder()))
+                .map(|r| r.join(item.id.as_ref()));
+            let status = file_path.as_ref().and_then(|path| statuses.files.get(path).copied());
+            let folder_changes = if show_folder_changes && file.is_none() {
+                file_tree.top_level_folders.get(&item.id).and_then(|path| statuses.folder_changes(path))
+            } else { None };
+            let change_detail = folder_changes.map(file_views::folder_change_breakdown);
             let repo = repo_rows.get(&item.id);
             let folder_path = root.as_deref().and_then(|root| file_views::folder_path(root, &item.id));
             let checkout_label = folder_path.as_ref().and_then(|path| checkout_labels.get(path));
-            let root_tooltip = if entry.is_root() || repo.is_some() || checkout_label.is_some() {
+            let root_tooltip = if entry.is_root() || repo.is_some() || checkout_label.is_some() || folder_changes.is_some() {
                 folder_path.as_ref().map(|path| {
-                    let branch = checkout_label.or_else(|| checkout_labels.iter()
-                        .filter(|(root, _)| path.starts_with(root))
-                        .max_by_key(|(root, _)| root.components().count()).map(|(_, branch)| branch));
-                    file_views::root_folder_tooltip(&item.label, path, branch.map(String::as_str))
+                    let branch = checkout_label.or_else(|| path.ancestors().skip(1).find_map(|dir| checkout_labels.get(dir)));
+                    file_views::root_folder_tooltip(&item.label, path, branch.map(String::as_str), change_detail.clone())
                 })
             } else { None };
             let label = if let Some(branch) = checkout_label {
@@ -826,12 +838,17 @@ impl KitApp {
             let icon = if repo.is_some() {
                 gpui_kit::component::Icon::new(IconName::Folder).small().into_any_element()
             } else {
-                icons::icon(tree_icons.get(&item.id).copied().unwrap_or(if item.id.starts_with("package:") { "package" } else { "folder" }), cx)
+                icons::icon(file_tree.icons.get(&item.id).copied().unwrap_or(if item.id.starts_with("package:") { "package" } else { "folder" }), cx)
             };
             let row = repo.filter(|_| project_view).cloned().map(WorkspaceRow::Repo);
             let view = view.clone();
             let selected = multi_selection.as_ref().map_or(entry_state.is_selected(), |selection| selection.ids.contains(&item.id));
             let selection = ListItem::new(ix)
+                .when_some(status, |row, status| row.accessibility_label(format!("{}, {}", item.label, status.describe())))
+                .when_some(folder_changes.zip(change_detail), |row, (changes, detail)| {
+                    let total = file_views::changed_file_count_label(changes.total());
+                    row.accessibility_label(format!("{}, {total}, {detail}", item.label))
+                })
                 .when_some(row, |el, row| {
                     let drag = RowDrag::new(view.downgrade(), Surface::Sidebar, row, item.label.clone());
                     let el = drag.source(el);
@@ -845,13 +862,17 @@ impl KitApp {
                 .h(sidebar_sections::ROW_HEIGHT)
                 .pr(px(4.))
                 .pl(px(14.) * entry.depth() + px(4.))
-                .child(h_flex().gap_2().overflow_hidden()
-                    .child(icon).child(div().truncate()
+                .child(h_flex().w_full().gap_2().overflow_hidden()
+                    .child(icon).child(div().flex_1().min_w_0().truncate()
+                        .when(project_view && folder_changes.is_some() && !selected, |label| label.text_color(cx.theme().primary))
                         .when_some(status, |label, status| label.text_color(git_view::status_color(status, cx)))
-                        .child(label)));
+                        .when(status == Some(crate::git::Status::Deleted), |label| label.line_through())
+                        .child(label))
+                    .when_some(folder_changes, |row, changes| row.child(file_views::folder_change_badge(ix, changes.total(), cx))));
             // The test tint spans the entire row. Selection, hover and the context-menu
             // outline are independent, rounded highlights inset on both sides.
             let click_id = item.id.clone();
+            let is_file = file_path.is_some();
             let clicked_tree = clicked_tree.clone();
             let mut row = div().id(("file-tree-row", ix)).w_full().h(sidebar_sections::ROW_HEIGHT).px(px(4.))
                 .when(test_folder, |row| row.bg(cx.theme().success.opacity(0.14)))
@@ -873,9 +894,7 @@ impl KitApp {
                     } else {
                         view.update(cx, |this, cx| {
                             this.clear_file_selection(cx);
-                            if let Some(file) = file {
-                                this.jump(Loc { file: FileRef::workspace(file), line: 0, col: 0 }, window, cx);
-                            }
+                            if is_file { this.open_sidebar_file(&click_id, window, cx); }
                         });
                     }
                 }));
@@ -887,11 +906,11 @@ impl KitApp {
             let id = item.id.clone();
             let disabled = entry.is_disabled();
             let menu_view = menu_view.clone();
-            let folder_rows = folder_rows.clone();
+            let folder_tree = file_tree.clone();
             row.test_support().context_menu(move |menu, window, cx| {
                 if disabled { return menu; }
-                if let (Some(file), Some(path)) = (file, &file_path) {
-                    return file_views::file_context_menu(menu, FileRef::workspace(file), path.clone(), menu_view.clone(), window, cx);
+                if let Some(path) = &file_path {
+                    return file_views::file_context_menu(menu, file.map(FileRef::workspace), path.clone(), status != Some(crate::git::Status::Deleted), menu_view.clone(), window, cx);
                 }
                 let menu = if let Some(path) = &folder_path { menu.item(file_views::finder_item(path.clone())) } else { menu };
                 let Some(dir) = id.strip_prefix("dir:").filter(|p| !p.is_empty()) else { return menu; };
@@ -906,7 +925,7 @@ impl KitApp {
                 };
                 let menu = menu.item(hide(t("Hide").into(), path));
                 let compact_parents: Vec<_> = path.ancestors().skip(1)
-                    .take_while(|p| !p.as_os_str().is_empty() && !folder_rows.contains_key(format!("dir:{}", p.display()).as_str()))
+                    .take_while(|p| !p.as_os_str().is_empty() && !folder_tree.icons.contains_key(format!("dir:{}", p.display()).as_str()))
                     .map(Path::to_owned).collect();
                 if compact_parents.is_empty() { return menu; }
                 menu.submenu(t("Hide parent folder"), window, cx, move |menu, _, _| {
@@ -940,6 +959,7 @@ impl KitApp {
                 }
             });
         let state = state.clone();
+        let confirm_tree = state.clone();
         // ← on a file or a folded folder folds its parent, as in IntelliJ: select the
         // parent and let the tree's own ← fold it. An open folder the tree folds itself.
         use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp, Confirm};
@@ -947,7 +967,13 @@ impl KitApp {
             .capture_action(cx.listener(|this, _: &SelectUp, window, cx| this.prepare_file_tree_keyboard_navigation(window, cx)))
             .capture_action(cx.listener(|this, _: &SelectDown, window, cx| this.prepare_file_tree_keyboard_navigation(window, cx)))
             .capture_action(cx.listener(|this, _: &SelectRight, window, cx| this.prepare_file_tree_keyboard_navigation(window, cx)))
-            .capture_action(cx.listener(|this, _: &Confirm, window, cx| this.prepare_file_tree_keyboard_navigation(window, cx)))
+            .capture_action(cx.listener(move |this, _: &Confirm, window, cx| {
+                this.prepare_file_tree_keyboard_navigation(window, cx);
+                if let Some(entry) = confirm_tree.read(cx).selected_entry().filter(|e| !e.is_folder() && !e.is_disabled()) {
+                    this.open_sidebar_file(&entry.item().id.clone(), window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(|this, _: &SelectLeft, window, cx| this.prepare_file_tree_keyboard_navigation(window, cx)))
             .capture_action(move |_: &SelectLeft, _, cx| {
             state.update(cx, |t, cx| {
@@ -1186,7 +1212,7 @@ impl KitApp {
         let dir_id = |k: usize| {
             (k..parts.len())
                 .map(|j| SharedString::from(format!("dir:{}", parts[..j].join("/"))))
-                .find(|id| self.tree_icons.contains_key(id))
+                .find(|id| self.workspace_tree.icons.contains_key(id))
         };
         if parts.len() > 1 {
             out.push((icons::icon("folder", cx), parts[0].to_string().into(), dir_id(1)));
@@ -1194,7 +1220,7 @@ impl KitApp {
         // Deepest module (a directory with a build file) below the repo folder.
         if let Some(k) = (2..parts.len())
             .rev()
-            .find(|&k| self.tree_icons.get(&SharedString::from(format!("dir:{}", parts[..k].join("/")))) == Some(&"module"))
+            .find(|&k| self.workspace_tree.icons.get(&SharedString::from(format!("dir:{}", parts[..k].join("/")))) == Some(&"module"))
         {
             out.push((icons::icon("module", cx), parts[k - 1].to_string().into(), dir_id(k)));
         }

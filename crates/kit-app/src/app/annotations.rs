@@ -378,7 +378,7 @@ impl KitApp {
     /// is open.
     fn show_note(&mut self, path: PathBuf, start: u32, old: bool, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         let key = crate::tree::path_id(&path);
-        let file = self.tree_files.get(&SharedString::from(key.clone())).copied().map(FileRef::workspace);
+        let file = self.workspace_tree.files.get(&SharedString::from(key.clone())).copied().map(FileRef::workspace);
         if (self.active_diff().is_some() || file.is_none() || old) && self.show_note_in_diff(&path, start, old, window, cx) {
             return;
         }
