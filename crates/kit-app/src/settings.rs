@@ -39,6 +39,8 @@ pub struct Settings {
     pub diff_split: bool,
     /// How the version-control view sorts changed files.
     pub git: crate::change_groups::GitSettings,
+    /// Last selected grouping of the workspace process inspector.
+    pub process_grouping: crate::processes::GroupMode,
     pub language: crate::i18n::Language,
 }
 
@@ -198,6 +200,7 @@ impl Default for Settings {
             hidden_tree_folders: Vec::new(),
             diff_split: false,
             git: Default::default(),
+            process_grouping: Default::default(),
             language: Default::default(),
         }
     }
@@ -399,6 +402,16 @@ mod tests {
     fn old_settings_files_still_load() {
         let s: Settings = serde_json::from_str(r#"{"color_mode":"dark","code_font_size":14.0}"#).unwrap();
         assert_eq!((s.color_mode, s.code_font_size, s.dark_theme), (ColorMode::Dark, 14.0, None));
+    }
+
+    #[::core::prelude::v1::test]
+    fn process_grouping_defaults_to_repository_and_survives_reload() {
+        use crate::processes::GroupMode;
+        let mut s: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.process_grouping, GroupMode::Repository);
+        s.process_grouping = GroupMode::Thread;
+        let reloaded: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(reloaded.process_grouping, GroupMode::Thread);
     }
 
     #[::core::prelude::v1::test]

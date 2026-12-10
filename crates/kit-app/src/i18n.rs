@@ -63,6 +63,13 @@ static NL_MAP: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| 
 static NL: &[(&str, &str)] = &[
     // Workspace process inspector
     ("Processes", "Processen"),
+    ("Group by: {mode}", "Groepeer op: {mode}"),
+    ("Group processes", "Processen groeperen"),
+    ("No thread detected", "Geen thread gedetecteerd"),
+    ("Physical memory footprint", "Fysiek geheugengebruik (macOS)"),
+    ("Combined process memory", "Opgeteld geheugengebruik van de processen"),
+    ("Memory", "Geheugen"),
+    ("Open thread", "Thread openen"),
     ("Gradle daemon", "Gradle-daemon"),
     ("Gradle wrapper", "Gradle-wrapper"),
     ("Gradle worker", "Gradle-worker"),
@@ -119,8 +126,6 @@ static NL: &[(&str, &str)] = &[
     ("About", "Over"),
     ("About Kit", "Over Kit"),
     ("Check for updates", "Controleren op updates"),
-    ("DEV", "DEV"),
-    ("Simulate update in Kit Dev", "Update simuleren in Kit Dev"),
     ("Updates are disabled in Kit Dev", "Updates zijn uitgeschakeld in Kit Dev"),
     ("Update simulation complete", "Updatesimulatie voltooid"),
     ("Simulated download: {percent}%", "Gesimuleerde download: {percent}%"),

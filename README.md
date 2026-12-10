@@ -55,7 +55,7 @@ scripts/dev.sh ~/projects/marcando-platform  # opent een ander project
 Dit bouwt de actuele broncode in debug-modus en start `target/debug/Kit Dev.app`, met een eigen
 app-identiteit en gebruikersgegevens in `~/Library/Application Support/Kit Dev/`. De geïnstalleerde
 `/Applications/Kit.app` kan gewoon openblijven. Kit Dev heeft geen productie-socket en controleert
-niet echt op updates. Klik op de DEV-pill om de update-UI te simuleren. T3-berichten zijn standaard
+niet echt op updates. Gebruik Help → Controleren op updates om de update-UI te simuleren. T3-berichten zijn standaard
 uitgeschakeld; geef expliciet `KIT_T3=<pad>` mee als je
 de echte integratie wilt testen. Sluit Kit Dev af met ⌘Q en start `scripts/dev.sh` opnieuw om nieuwe
 code te laden. `scripts/kit` blijft een alias voor deze ontwikkellauncher. Een lokale ontwikkelbuild
@@ -89,7 +89,7 @@ Gewone bestanden en Git-diffs openen in dezelfde tabstrip (max. 10 van elk; de l
 | ⌘, (of het tandwiel linksonder) | instellingen |
 | esc | instellingen of resultatenpaneel sluiten |
 
-Open **Processes** in het onderpaneel voor de lokale, luisterende TCP-processen van de workspace. Kit koppelt de werkdirectory aan de repo en checkout (ook gelinkte Git-worktrees) en toont de poorten, PID en agentherkomst. Herkenbare services zoals Vite-modules, Java-applicaties en Gradle-processen krijgen een eigen naam. Je kunt filteren op repo, branch, runtime, poort, PID of threadnaam. De lijst ververst automatisch zolang de tab openstaat. Een groene indicator bevestigt de projectkoppeling, niet de applicatiegezondheid; oranje betekent een mogelijke koppeling. Een herkende T3-thread is klikbaar, ook als die bij een ander project hoort of al klaar is. Voor een herkende zelfstandige Codex-sessie opent de thread-ID de Codex-app; je kunt de ID ook kopiëren.
+Open **Processes** in het onderpaneel voor de lokale, luisterende TCP-processen van de workspace. Kit koppelt de werkdirectory aan de repo en checkout (ook gelinkte Git-worktrees) en toont de poorten, PID en agentherkomst. Herkenbare services zoals Vite-modules, Java-applicaties en Gradle-processen krijgen een eigen naam. Je kunt filteren op repo, branch, runtime, poort, PID of threadnaam, en groeperen per repository (standaard) of agentthread. De inklapbare groepen tonen het aantal processen en hun opgetelde geheugengebruik. Per proces toont Kit de actuele fysieke geheugenfootprint in KB/MB/GB, zoals macOS Activity Monitor (— als de meting niet beschikbaar is). De lijst ververst automatisch zolang de tab openstaat. Een groene indicator bevestigt de projectkoppeling, niet de applicatiegezondheid; oranje betekent een mogelijke koppeling. Een herkende T3-thread is klikbaar, ook als die bij een ander project hoort of al klaar is. Voor een herkende zelfstandige Codex-sessie opent de thread-ID de Codex-app; je kunt de ID ook kopiëren.
 
 **Stop process…** vraagt bevestiging en stuurt alleen een stopsignaal naar het geselecteerde, bevestigde proces (PID, starttijd, werkdirectory en listener worden opnieuw gecontroleerd). Alleen als het daarna nog luistert kun je een geforceerde stop aanvragen. Kit inspecteert lokale processen; Docker-containers zonder herkenbare host-werkdirectory en externe runtimes vallen buiten deze detectie.
 

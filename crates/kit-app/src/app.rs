@@ -238,7 +238,7 @@ impl KitApp {
             recent: Vec::new(),
             results: None,
             bottom: Default::default(),
-            processes: process_view::ProcessView::new(window, cx),
+            processes: process_view::ProcessView::new(settings.process_grouping, window, cx),
             review,
             review_panel: Default::default(),
             note_popover: None,

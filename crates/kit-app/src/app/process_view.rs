@@ -2,7 +2,10 @@
 //! one accurately identified process. Poll only while its bottom tab is visible.
 use super::*;
 use super::bottom::{BottomTab, TabParts};
-use crate::processes::{self, Identity, Listener};
+use crate::processes::{self, Group, GroupKey, GroupMode, Identity, Listener};
+use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::tooltip::Tooltip;
+use std::collections::HashSet;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::Input;
@@ -13,6 +16,8 @@ pub(super) struct ProcessView {
     filter_input: Entity<InputState>,
     _filter_events: Subscription,
     filter: String,
+    grouping: GroupMode,
+    collapsed: HashSet<GroupKey>,
     scroll: ScrollHandle,
     selected: Option<Identity>,
     stopping: HashMap<Identity, Instant>,
@@ -24,7 +29,7 @@ pub(super) struct ProcessView {
 }
 
 impl ProcessView {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<KitApp>) -> Self {
+    pub(super) fn new(grouping: GroupMode, window: &mut Window, cx: &mut Context<KitApp>) -> Self {
         // Development aid: show a particular listener immediately for visual checks.
         let initial = if crate::launch::dev_mode() { std::env::var("KIT_PROCESS_FILTER").unwrap_or_default() } else { String::new() };
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Filter processes…")).default_value(initial.clone()));
@@ -32,12 +37,15 @@ impl ProcessView {
             if matches!(event, InputEvent::Change) {
                 this.processes.filter = input.read(cx).value().trim().to_lowercase();
                 this.processes.reselect();
+                // A new search reveals the matching processes immediately.
+                this.processes.collapsed.clear();
                 this.processes.scroll.set_offset(point(px(0.), px(0.)));
                 cx.notify();
             }
         });
         Self {
             rows: Vec::new(), filter_input, _filter_events: events, filter: initial.trim().to_lowercase(),
+            grouping, collapsed: HashSet::new(),
             scroll: ScrollHandle::new(), selected: None, stopping: HashMap::new(), pending: None,
             polling: None, loaded: false, error: None, notice: None,
         }
@@ -45,13 +53,46 @@ impl ProcessView {
 
     fn visible(&self, row: &Listener) -> bool {
         self.filter.is_empty() || [row.title(), row.repo_name(), row.name.clone(), row.checkout.label.clone(), row.port_label(),
-            row.identity.pid.to_string(), row.agent.as_ref().and_then(|a| a.thread.as_ref()).map(|t| t.title.clone()).unwrap_or_default()]
+            row.identity.pid.to_string(), row.agent.as_ref().and_then(|a| a.thread.as_ref()).map(|t| t.title.clone()).unwrap_or_default(),
+            row.agent.as_ref().and_then(|a| a.t3.as_ref().or(a.codex.as_ref())).cloned().unwrap_or_default()]
             .iter().any(|text| text.to_lowercase().contains(&self.filter))
+    }
+
+    fn groups(&self) -> Vec<Group<'_>> {
+        processes::group_rows(self.rows.iter().filter(|p| self.visible(p)), self.grouping)
+    }
+
+    fn set_grouping(&mut self, grouping: GroupMode) {
+        self.grouping = grouping;
+        self.reselect();
+        // Expand the selected row's group when switching views.
+        if let Some(row) = self.selected.and_then(|id| self.rows.iter().find(|p| p.identity == id)) {
+            self.collapsed.remove(&grouping.key(row));
+        }
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        if let Some(id) = self.selected {
+            let mut index = 0;
+            for group in self.groups() {
+                if group.key != GroupKey::Flat {
+                    index += 1;
+                    if self.collapsed.contains(&group.key) { continue; }
+                }
+                if let Some(i) = group.rows.iter().position(|p| p.identity == id) {
+                    self.scroll.scroll_to_item(index + i);
+                    break;
+                }
+                index += group.rows.len();
+            }
+        }
+    }
+
+    fn set_collapsed(&mut self, key: GroupKey, collapsed: bool) {
+        if collapsed { self.collapsed.insert(key); } else { self.collapsed.remove(&key); }
     }
 
     fn reselect(&mut self) {
         if self.selected.is_none_or(|id| !self.rows.iter().any(|p| p.identity == id && self.visible(p))) {
-            self.selected = self.rows.iter().find(|p| self.visible(p)).map(|p| p.identity);
+            self.selected = self.groups().first().and_then(|g| g.rows.first()).map(|p| p.identity);
         }
     }
 
@@ -61,10 +102,15 @@ impl ProcessView {
         self.error = scan.error;
         if self.error.is_some() { return changed; } // retain the last snapshot, but disable stopping
         self.rows = scan.listeners;
+        self.collapsed.retain(|key| self.rows.iter().any(|p| GroupMode::Repository.key(p) == *key || GroupMode::Thread.key(p) == *key));
         self.reselect();
         self.stopping.retain(|id, _| self.rows.iter().any(|p| p.identity == *id));
         changed
     }
+}
+
+fn group_mode_label(mode: GroupMode) -> &'static str {
+    match mode { GroupMode::Flat => t("None"), GroupMode::Repository => t("Repository"), GroupMode::Thread => t("Thread") }
 }
 
 fn dot(color: Hsla) -> Div { div().size(px(7.)).rounded_full().bg(color).flex_none() }
@@ -133,7 +179,7 @@ impl KitApp {
     pub(super) fn process_parts(&self, cx: &mut Context<Self>) -> TabParts {
         let view = &self.processes;
         let theme = cx.theme();
-        let (muted, border, link, success, warning) = (theme.muted_foreground, theme.border, theme.link, theme.success, theme.warning);
+        let (muted, border, success, warning) = (theme.muted_foreground, theme.border, theme.success, theme.warning);
         let refresh = Button::new("process-refresh").ghost().xsmall().icon(Icon::new(Lucide::RefreshCw))
             .tooltip(t("Refresh")).on_click(cx.listener(|this, _, _, cx| this.refresh_processes(cx)));
         let visible = view.rows.iter().filter(|row| view.visible(row)).count();
@@ -143,33 +189,40 @@ impl KitApp {
         let possible = view.rows.len() - confirmed;
         let mut list = v_flex().id("process-list").h_full().w(relative(0.40)).min_w(px(130.)).flex_none()
             .border_r_1().border_color(border).overflow_y_scroll().track_scroll(&view.scroll).p_1();
-        for row in view.rows.iter().filter(|row| view.visible(row)) {
-            let id = row.identity;
-            let is_selected = Some(id) == view.selected;
-            let title = row.title();
-            let branch = row.checkout.label.clone();
-            let mut item = h_flex().id(("process-row", id.pid as usize)).w_full().gap_1p5().px_2().py(px(4.))
-                .rounded(px(4.)).cursor_pointer().text_sm().hover(|s| s.bg(theme.list_hover))
-                .when(is_selected, |d| d.bg(theme.secondary_active))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.processes.selected = Some(id);
-                    this.processes.notice = None;
-                    cx.notify();
-                }))
-                .child(dot(if view.stopping.contains_key(&id) || !row.confirmed { warning } else { success }))
-                .child(v_flex().flex_1().min_w_0()
-                    .child(h_flex().gap_1().min_w_0()
-                        .child(div().truncate().child(title))
-                        .children(row.agent.as_ref().map(|a| Icon::new(Lucide::Bot).size(px(12.)).text_color(if a.exact { link } else { warning }))))
-                    .child(div().text_xs().text_color(muted).truncate().child(format!("{} · {}", if row.service.is_some() { row.repo_name() } else { row.name.clone() }, branch))))
-                .child(div().flex_none().text_xs().text_color(link).child(row.port_label()));
-            if is_selected { item = item.font_weight(FontWeight::MEDIUM); }
-            list = list.child(item);
+        for (index, group) in view.groups().iter().enumerate() {
+            let grouped = group.key != GroupKey::Flat;
+            if grouped {
+                list = list.child(self.process_group_header(group, index, cx));
+                if view.collapsed.contains(&group.key) { continue; }
+            }
+            for row in &group.rows {
+                list = list.child(self.process_row(row, grouped, cx));
+            }
         }
+        let grouping = view.grouping;
+        let owner = cx.entity().downgrade();
+        let group_picker = Button::new("process-grouping").ghost().xsmall()
+            .label(tf!("Group by: {mode}", mode = group_mode_label(grouping)))
+            .icon(IconName::ChevronDown)
+            .tooltip(t("Group processes"))
+            .dropdown_menu(move |mut menu, _, _| {
+                for mode in [GroupMode::Flat, GroupMode::Repository, GroupMode::Thread] {
+                    let owner = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(group_mode_label(mode)).checked(mode == grouping).on_click(move |_, window, cx| {
+                        _ = owner.update(cx, |this, cx| {
+                            this.update_settings(window, cx, |settings| settings.process_grouping = mode);
+                            this.processes.set_grouping(mode);
+                            cx.notify();
+                        });
+                    }));
+                }
+                menu
+            });
         let headline = h_flex().px_3().h(px(28.)).flex_none().gap_2().border_b_1().border_color(border)
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(self.project.name.clone()))
             .child(div().text_xs().text_color(muted).child(t("Workspace")))
             .child(div().flex_1())
+            .child(group_picker)
             .child(div().w(px(180.)).child(Input::new(&view.filter_input).xsmall()))
             .child(div().text_xs().text_color(muted).child(t("Live")));
         let body = if let Some(row) = selected {
@@ -193,6 +246,78 @@ impl KitApp {
             body: v_flex().flex_1().min_h_0().child(headline).child(body).child(footer).into_any_element() }
     }
 
+    fn process_group_header(&self, group: &Group<'_>, index: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let view = &self.processes;
+        let key = group.key.clone();
+        let collapsed = view.collapsed.contains(&key);
+        let icon = match group.key {
+            GroupKey::Repository(_) => Lucide::FolderGit2,
+            _ => Lucide::Bot,
+        };
+        let title = group.title.clone();
+        let key_click = key.clone();
+        let key_key = key.clone();
+        let toggle = h_flex().id(("process-group", index)).role(Role::Button).aria_label(title.clone()).aria_expanded(!collapsed)
+            .tab_index(0).focus_visible(|s| s.bg(theme.list_hover)).flex_1().min_w_0().gap_1().cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.processes.set_collapsed(key_click.clone(), !collapsed);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |this, evt: &KeyDownEvent, _, cx| {
+                let close = match evt.keystroke.key.as_str() { "space" | "enter" => !collapsed, "left" => true, "right" => false, _ => return };
+                this.processes.set_collapsed(key_key.clone(), close);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(px(12.)))
+            .child(Icon::new(icon).size(px(13.)))
+            .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+            .child(div().text_xs().flex_none().child(format!("({})", group.rows.len()))).test_support();
+        let link = group.link.clone();
+        let memory = group.memory_label();
+        h_flex().w_full().flex_none().gap_1p5().px_2().py(px(3.)).rounded(px(4.))
+            .bg(theme.secondary).text_color(theme.muted_foreground)
+            .child(toggle)
+            .children(link.map(|url| Button::new(("process-group-link", index)).ghost().xsmall().icon(Icon::new(Lucide::ExternalLink).size(px(12.)))
+                .tooltip(t("Open thread")).on_click(move |_, _, cx| cx.open_url(&url))))
+            .child(div().id(("process-group-memory", index)).text_xs().flex_none().child(memory)
+                .tooltip(|window, cx| Tooltip::new(t("Combined process memory")).build(window, cx)))
+    }
+
+    fn process_row(&self, row: &Listener, grouped: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (muted, link, success, warning) = (theme.muted_foreground, theme.link, theme.success, theme.warning);
+        let view = &self.processes;
+        let id = row.identity;
+        let is_selected = Some(id) == view.selected;
+        let title = row.title();
+        let branch = row.checkout.label.clone();
+        let subtitle = if view.grouping == GroupMode::Repository || row.service.is_none() { row.name.clone() } else { row.repo_name() };
+        h_flex().id(("process-row", id.pid as usize)).w_full().flex_none().gap_1p5().px_2().when(grouped, |d| d.pl_4()).py(px(4.))
+            .rounded(px(4.)).cursor_pointer().text_sm().hover(|s| s.bg(theme.list_hover))
+            .when(is_selected, |d| d.bg(theme.secondary_active).font_weight(FontWeight::MEDIUM))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.processes.selected = Some(id);
+                this.processes.notice = None;
+                cx.notify();
+            }))
+            .child(v_flex().flex_1().min_w_0()
+                .child(h_flex().gap_1p5().min_w_0()
+                    .child(dot(if view.stopping.contains_key(&id) || !row.confirmed { warning } else { success })
+                        .id(("process-status-dot", id.pid as usize)).test_support())
+                    .child(h_flex().gap_1().min_w_0()
+                        .child(div().id(("process-title", id.pid as usize)).min_w_0().truncate().test_support().child(title))
+                        .children(row.agent.as_ref().map(|a| Icon::new(Lucide::Bot).size(px(12.)).text_color(if a.exact { link } else { warning })))))
+                .child(h_flex().gap_1p5().min_w_0()
+                    .child(div().w(px(7.)).flex_none())
+                    .child(div().id(("process-subtitle", id.pid as usize)).min_w_0().text_xs().text_color(muted).truncate().test_support().child(format!("{subtitle} · {branch}")))))
+            .child(v_flex().flex_none().items_end().max_w(px(150.))
+                .child(div().text_xs().text_color(link).truncate().child(row.port_label()))
+                .child(div().id(("process-memory", id.pid as usize)).text_xs().text_color(muted)
+                    .child(row.memory_label()).tooltip(|window, cx| Tooltip::new(t("Physical memory footprint")).build(window, cx)).test_support()))
+    }
+
     fn process_detail(&self, row: &Listener, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, link, success, warning) = (theme.muted_foreground, theme.link, theme.success, theme.warning);
@@ -212,7 +337,9 @@ impl KitApp {
                     .on_click(move |_, _, cx| cx.open_url(&url))
                     .child(endpoint.address()).child(Icon::new(Lucide::ExternalLink).size(px(11.)))
             })), muted))
-            .child(field(t("Process"), div().child(format!("{} · PID {}", row.name, row.identity.pid)), muted));
+            .child(field(t("Process"), div().child(format!("{} · PID {}", row.name, row.identity.pid)), muted))
+            .child(field(t("Memory"), div().id("process-detail-memory").child(row.memory_label())
+                .tooltip(|window, cx| Tooltip::new(t("Physical memory footprint")).build(window, cx)), muted));
         if let Some(agent) = &row.agent {
             let name = if agent.t3.is_some() && agent.codex.is_some() { "T3 Code · Codex" } else if agent.t3.is_some() { "T3 Code" } else { "Codex" };
             details = details.child(field(t("Started by"), h_flex().gap_1().text_color(if agent.exact { theme.foreground } else { warning })
@@ -262,5 +389,81 @@ impl KitApp {
             .disabled(pending || self.processes.error.is_some() || !row.confirmed || (stopping.is_some() && !force))
             .on_click(cx.listener(move |this, _, window, cx| this.confirm_stop_process(selected.clone(), force, window, cx))));
         v_flex().flex_1().h_full().min_w_0().min_h_0().child(details).child(actions).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BottomTab, GroupMode, Identity, KitApp, Listener};
+    use crate::{processes::{Agent, Checkout, Endpoint, Scan}, project::Project};
+    use gpui_kit::{AppContext, TestAppContext, WindowBounds, WindowOptions, px, size, test::TestWindowExt};
+
+    #[gpui_kit::test]
+    fn grouped_process_panel_renders_and_toggles_repository_and_thread_groups(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let project = Project::folder(root.clone());
+        let row = |pid: i32, repo: &str, port: u16, memory_bytes: u64| {
+            let path = root.join(repo);
+            Listener {
+                identity: Identity { pid, seconds: 1, micros: 0 }, name: "java".into(), service: None,
+                memory_bytes: Some(memory_bytes), cwd: path.clone(),
+                checkout: Checkout { repo: path.clone(), path, label: "main".into() },
+                confirmed: true, ports: vec![Endpoint { host: "*".into(), port }],
+                agent: Some(Agent { t3: Some("11111111-2222-3333-4444-555555555555".into()),
+                    codex: None, exact: true, thread: Some(crate::t3::ThreadDetails {
+                        title: "Shared agent thread".into(), status: "running".into(), link: Some("https://t3.example/thread".into()),
+                    }) }),
+            }
+        };
+        let rows = vec![row(100, "api", 8080, 500_000_000), row(101, "vue", 5173, 300_000_000)];
+        let (window, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::themes::Catalog::reload(cx);
+            crate::bind_keys(cx);
+            cx.set_global(crate::Projects::default());
+            gpui_kit::open_window(WindowOptions { window_bounds: Some(WindowBounds::centered(None, size(px(1200.), px(800.)), cx)), ..Default::default() }, cx,
+                |window, cx| cx.new(|cx| {
+                    let mut app = KitApp::new(project, window, cx);
+                    app.indexes.stop_watching();
+                    app
+                })).unwrap()
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |app, cx| {
+                // Open the panel with a fixture snapshot, not a real process scan or T3 call.
+                app.bottom.show(BottomTab::Processes);
+                app.processes.apply(Scan { listeners: rows, error: None });
+                app.processes.set_grouping(GroupMode::Repository);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find(("process-group", 0usize)).label(), Some("api"));
+            assert_eq!(window.find(("process-group", 1usize)).label(), Some("vue"));
+            assert!(window.try_find(("process-memory", 100usize)).is_some());
+            let dot = window.find(("process-status-dot", 100usize)).bounds();
+            let title = window.find(("process-title", 100usize)).bounds();
+            let subtitle = window.find(("process-subtitle", 100usize)).bounds();
+            assert!((dot.center().y - title.center().y).abs() <= px(1.));
+            assert_eq!(title.left(), subtitle.left());
+
+            window.click(("process-group", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("process-memory", 100usize)).is_none());
+            assert!(window.try_find(("process-memory", 101usize)).is_some());
+
+            view.update(cx, |app, cx| {
+                app.processes.set_grouping(GroupMode::Thread);
+                assert_eq!(app.processes.groups()[0].memory_label(), "800.0 MB");
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find(("process-group", 0usize)).label(), Some("Shared agent thread"));
+            assert!(window.try_find(("process-group", 1usize)).is_none());
+            assert!(window.try_find(("process-group-link", 0usize)).is_some());
+            assert!(window.try_find(("process-memory", 100usize)).is_some());
+            assert!(window.try_find(("process-memory", 101usize)).is_some());
+        }).unwrap();
     }
 }

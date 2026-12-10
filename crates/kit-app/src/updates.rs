@@ -6,7 +6,7 @@ use futures::{FutureExt, pin_mut, select};
 use gpui_kit::*;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::Progress;
-use gpui_kit::component::{ActiveTheme, Disableable as _, Icon, Selectable as _, Sizable as _, button::{Button, ButtonVariants as _}, spinner::Spinner};
+use gpui_kit::component::{ActiveTheme, Disableable as _, Icon, Selectable as _, button::{Button, ButtonVariants as _}, spinner::Spinner};
 use std::{path::PathBuf, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Duration};
 
 #[derive(Default)]
@@ -252,14 +252,10 @@ pub fn sidebar_button(cx: &App) -> Option<impl IntoElement + use<>> {
     let updater = cx.try_global::<Updater>()?;
     let phase = &updater.phase;
     let theme = cx.theme();
-    // In development, make the build type obvious. A click still previews the
-    // production update control until the simulated update has finished.
+    // The hazard stripe identifies development builds. Only show the update
+    // control while previewing a simulation started from the Help menu.
     if updater.development && matches!(phase, Phase::Idle) {
-        return Some(Button::new("sidebar-dev").ghost().small().rounded(px(99.)).min_w(px(44.))
-            .bg(theme.warning.opacity(0.18)).border_1().border_color(theme.warning.opacity(0.5))
-            .text_color(theme.foreground).font_weight(FontWeight::BOLD)
-            .label(t("DEV")).tooltip(t("Simulate update in Kit Dev"))
-            .on_click(|_, _, cx| check(true, cx)));
+        return None;
     }
     let (label, progress, busy, available, ready) = match phase {
         Phase::Idle | Phase::Current => (t("Check for updates").to_string(), None, false, false, false),
@@ -371,7 +367,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn clicking_update_in_dev_simulates_check_download_and_verification(cx: &mut TestAppContext) {
+    fn help_menu_in_dev_simulates_check_download_and_verification(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let project = crate::project::Project::folder(directory.path().canonicalize().unwrap());
         let (window, _) = cx.update(|cx| {
@@ -379,7 +375,7 @@ mod tests {
             crate::themes::Catalog::reload(cx);
             crate::bind_keys(cx);
             cx.set_global(crate::Projects::default());
-            init(cx);
+            crate::app_menu::init(cx);
             cx.global_mut::<Updater>().development = true;
             super::check(false, cx);
             gpui_kit::open_window(WindowOptions { window_bounds: Some(WindowBounds::centered(None, size(px(1200.), px(800.)), cx)), ..Default::default() }, cx,
@@ -391,9 +387,7 @@ mod tests {
             let settings_size = window.find("sidebar-settings").bounds().size;
             assert_eq!(settings_size.width, settings_size.height);
             assert!(window.try_find("sidebar-update").is_none());
-            let pill = window.find("sidebar-dev");
-            assert_eq!(pill.label(), Some(crate::t("DEV")));
-            assert!(pill.bounds().size.width > pill.bounds().size.height);
+            assert!(window.try_find("sidebar-dev").is_none());
             let stripe = window.find("sidebar-dev-stripe").bounds();
             assert_eq!(stripe.size.height, px(4.));
             assert!(stripe.left() < window.find("sidebar-code").bounds().left());
@@ -401,7 +395,7 @@ mod tests {
             assert!(stripe.top() > window.find("sidebar-settings").bounds().bottom());
             assert!(window.try_find("update-check-spinner").is_none());
 
-            window.click("sidebar-dev", cx);
+            cx.dispatch_action(&crate::CheckForUpdates);
             window.render_frame(cx);
             assert!(window.try_find("sidebar-dev").is_none());
             let spinner = window.within("sidebar-update").find("update-check-spinner");
@@ -471,9 +465,8 @@ mod tests {
             assert!(window.try_find("update-check-spinner").is_none());
             assert!(window.try_find("update-progress").is_none());
             assert!(window.try_find("sidebar-update").is_none());
-            let pill = window.find("sidebar-dev");
-            assert_ne!(pill.disabled(), Some(true));
-            assert_eq!(pill.label(), Some(crate::t("DEV")));
+            assert!(window.try_find("sidebar-dev").is_none());
+            assert_eq!(window.find("sidebar-dev-stripe").bounds().size.height, px(4.));
         }).unwrap();
     }
 }

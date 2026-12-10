@@ -42,6 +42,8 @@ pub struct Listener {
     pub identity: Identity,
     pub name: String,
     pub service: Option<String>,
+    /// macOS physical memory footprint in bytes. None when the kernel denies access.
+    pub memory_bytes: Option<u64>,
     pub cwd: PathBuf,
     pub checkout: Checkout,
     pub confirmed: bool,
@@ -68,9 +70,111 @@ impl Listener {
         self.checkout.repo.file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
     pub fn title(&self) -> String { self.service.clone().unwrap_or_else(|| self.repo_name()) }
+    pub fn memory_label(&self) -> String { format_memory(self.memory_bytes) }
     pub fn port_label(&self) -> String {
         self.ports.iter().map(|p| p.port).collect::<BTreeSet<_>>().into_iter().map(|p| format!(":{p}")).collect::<Vec<_>>().join(", ")
     }
+}
+
+/// Group by identity rather than by display name: two repositories may share a
+/// basename, and two unrelated conversations may have the same title.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupMode {
+    Flat,
+    #[default]
+    Repository,
+    Thread,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GroupKey {
+    Flat,
+    Repository(PathBuf),
+    T3(String),
+    Codex(String),
+    UnknownThread,
+}
+
+impl GroupMode {
+    pub fn key(self, row: &Listener) -> GroupKey {
+        match self {
+            Self::Flat => GroupKey::Flat,
+            Self::Repository => GroupKey::Repository(row.checkout.repo.clone()),
+            Self::Thread => row.agent.as_ref().and_then(|agent| agent.t3.clone().map(GroupKey::T3)
+                .or_else(|| agent.codex.clone().map(GroupKey::Codex))).unwrap_or(GroupKey::UnknownThread),
+        }
+    }
+}
+
+pub struct Group<'a> {
+    pub key: GroupKey,
+    pub title: String,
+    pub link: Option<String>,
+    pub rows: Vec<&'a Listener>,
+}
+
+impl Group<'_> {
+    /// Sum only measured footprints; use a lower bound if a measurement was unavailable.
+    /// This is a sum of per-process memory, not a unique physical-memory measurement.
+    pub fn memory_label(&self) -> String {
+        let mut measured = 0usize;
+        let mut sum = 0u64;
+        for row in &self.rows {
+            if let Some(bytes) = row.memory_bytes {
+                measured += 1;
+                sum = sum.saturating_add(bytes);
+            }
+        }
+        if measured == 0 { return format_memory(None); }
+        let label = format_memory(Some(sum));
+        if measured < self.rows.len() { format!("≥ {label}") } else { label }
+    }
+}
+
+pub fn group_rows<'a>(rows: impl IntoIterator<Item = &'a Listener>, mode: GroupMode) -> Vec<Group<'a>> {
+    let mut by_key = BTreeMap::<GroupKey, Vec<&Listener>>::new();
+    for row in rows { by_key.entry(mode.key(row)).or_default().push(row); }
+    let mut groups: Vec<_> = by_key.into_iter().map(|(key, rows)| {
+        let (title, link) = match &key {
+            GroupKey::Flat => (String::new(), None),
+            GroupKey::Repository(_) => (rows[0].repo_name(), None),
+            GroupKey::T3(id) => {
+                // If an individual scan could not resolve a thread, another row with
+                // the same ID may still have its cached title/link.
+                let details = rows.iter().filter_map(|row| row.agent.as_ref()?.thread.as_ref());
+                let title = details.clone().find(|d| !d.title.is_empty()).map(|d| d.title.clone())
+                    .unwrap_or_else(|| format!("T3 Code · {id}"));
+                let link = details.filter_map(|d| d.link.clone()).next();
+                (title, link)
+            }
+            GroupKey::Codex(id) => (format!("Codex · {id}"), rows.iter().find_map(|row| row.agent.as_ref()?.codex_link())),
+            GroupKey::UnknownThread => (crate::t("No thread detected").to_string(), None),
+        };
+        Group { key, title, link, rows }
+    }).collect();
+    groups.sort_by_key(|g| (g.key == GroupKey::UnknownThread, g.title.to_lowercase(), g.key.clone()));
+    // Distinguish repositories with the same basename in the same workspace.
+    if mode == GroupMode::Repository {
+        let mut counts = HashMap::new();
+        for g in &groups { *counts.entry(g.title.clone()).or_insert(0) += 1; }
+        for g in &mut groups {
+            if counts[&g.title] > 1 && let GroupKey::Repository(path) = &g.key {
+                g.title = path.to_string_lossy().into_owned();
+            }
+        }
+    }
+    groups
+}
+
+/// Decimal KB/MB/GB, as in macOS Activity Monitor. Missing data isn't zero.
+pub fn format_memory(bytes: Option<u64>) -> String {
+    let Some(bytes) = bytes else { return "—".into(); };
+    let bytes = bytes as f64;
+    if bytes >= 1_000_000_000.0 { format!("{:.2} GB", bytes / 1_000_000_000.0) }
+    else if bytes >= 1_000_000.0 { format!("{:.1} MB", bytes / 1_000_000.0) }
+    else if bytes >= 1_000.0 { format!("{:.1} KB", bytes / 1_000.0) }
+    else { format!("{bytes:.0} B") }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -170,6 +274,16 @@ mod system {
             parent: b.pbi_ppid as i32,
             owned: b.pbi_uid == uid && b.pbi_ruid == uid,
         })
+    }
+
+    pub(super) fn memory(pid: i32) -> Option<u64> {
+        // The physical footprint is the memory charged to this process by macOS.
+        // It includes compressed memory and is not virtual address-space size.
+        let mut usage = MaybeUninit::<libc::rusage_info_v0>::uninit();
+        let result = unsafe {
+            libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, usage.as_mut_ptr().cast())
+        };
+        (result == 0).then(|| unsafe { usage.assume_init().ri_phys_footprint })
     }
 
     pub(super) fn cwd(pid: i32) -> Option<PathBuf> {
@@ -315,9 +429,10 @@ pub fn scan(project: &Project, previous: &[Listener]) -> Scan {
             a.thread = threads.entry(id.clone()).or_insert_with(|| crate::t3::thread_details(id).ok()).clone()
                 .or_else(|| prior_agent.filter(|p| p.t3.as_ref() == Some(id)).and_then(|p| p.thread));
         }
+        let memory_bytes = system::memory(pid);
         // Check again: the PID may have vanished/reused while collecting metadata.
         if system::info(pid).is_none_or(|p| p.identity != info.identity || !p.owned) { continue; }
-        listeners.push(Listener { identity: info.identity, name: socket.name, service, cwd, checkout, confirmed: own.is_some(), ports: socket.endpoints.into_iter().collect(), agent });
+        listeners.push(Listener { identity: info.identity, name: socket.name, service, memory_bytes, cwd, checkout, confirmed: own.is_some(), ports: socket.endpoints.into_iter().collect(), agent });
     }
     listeners.sort_by_key(|p| (p.repo_name().to_lowercase(), p.checkout.label.clone(), p.identity));
     Scan { listeners, error: None }
@@ -403,11 +518,74 @@ mod tests {
         assert_eq!(service_name(&daemon, "java").as_deref(), Some(crate::t("Gradle daemon")));
     }
 
+    fn sample(pid: i32, repo: &str, checkout: &str, agent: Option<Agent>, memory: Option<u64>) -> Listener {
+        Listener {
+            identity: Identity { pid, seconds: 1, micros: 0 },
+            name: "java".into(), service: None, memory_bytes: memory, cwd: checkout.into(),
+            checkout: Checkout { repo: repo.into(), path: checkout.into(), label: "main".into() },
+            confirmed: true, ports: vec![], agent,
+        }
+    }
+
+    fn t3_agent(id: &str, title: Option<&str>) -> Agent {
+        Agent { t3: Some(id.into()), codex: Some("other-provider-id".into()), exact: true,
+            thread: title.map(|title| crate::t3::ThreadDetails { title: title.into(), status: "completed".into(), link: Some(format!("https://t3/{id}")) }) }
+    }
+
+    #[test]
+    fn repositories_group_all_worktrees_by_path_not_basename() {
+        let rows = [
+            sample(1, "/work/api", "/work/api", None, Some(100_000_000)),
+            sample(2, "/work/api", "/worktrees/fix", None, Some(200_000_000)),
+            sample(3, "/other/api", "/other/api", None, None),
+        ];
+        let groups = group_rows(&rows, GroupMode::Repository);
+        assert_eq!(groups.len(), 2);
+        let group = groups.iter().find(|g| g.key == GroupKey::Repository("/work/api".into())).unwrap();
+        assert_eq!(group.rows.iter().map(|p| p.identity.pid).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(group.title, "/work/api");
+        assert_eq!(group.memory_label(), "300.0 MB");
+        assert_eq!(groups.iter().find(|g| g.key == GroupKey::Repository("/other/api".into())).unwrap().memory_label(), "—");
+        assert_eq!(group_rows(&rows, GroupMode::Flat)[0].rows.len(), 3);
+    }
+
+    #[test]
+    fn thread_groups_cross_repositories_preserve_ids_and_unknowns() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let another = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+        let rows = [
+            sample(1, "/api", "/api", Some(t3_agent(id, None)), Some(500_000_000)),
+            sample(2, "/vue", "/vue", Some(t3_agent(id, Some("Same title"))), None),
+            sample(3, "/vue", "/vue", Some(t3_agent(another, Some("Same title"))), Some(800_000_000)),
+            sample(4, "/api", "/api", Some(Agent { t3: None, codex: Some(id.into()), exact: false, thread: None }), Some(100_000_000)),
+            sample(5, "/api", "/api", None, None),
+        ];
+        let groups = group_rows(&rows, GroupMode::Thread);
+        assert_eq!(groups.len(), 4);
+        let t3 = groups.iter().find(|g| g.key == GroupKey::T3(id.into())).unwrap();
+        assert_eq!(t3.rows.iter().map(|p| p.identity.pid).collect::<Vec<_>>(), [1,2]);
+        assert_eq!(t3.title, "Same title");
+        assert_eq!(t3.link.as_deref(), Some(format!("https://t3/{id}").as_str()));
+        assert_eq!(t3.memory_label(), "≥ 500.0 MB");
+        let codex = groups.iter().find(|g| g.key == GroupKey::Codex(id.into())).unwrap();
+        assert_eq!(codex.link.as_deref(), Some(format!("codex://threads/{id}").as_str()));
+        assert_eq!(groups.last().unwrap().key, GroupKey::UnknownThread);
+    }
+
+    #[test]
+    fn memory_formats_actual_bytes_and_unknown_without_confusing_zero() {
+        assert_eq!(format_memory(None), "—");
+        assert_eq!(format_memory(Some(0)), "0 B");
+        assert_eq!(format_memory(Some(1_500)), "1.5 KB");
+        assert_eq!(format_memory(Some(123_456_789)), "123.5 MB");
+        assert_eq!(format_memory(Some(2_365_000_000)), "2.37 GB");
+    }
+
     #[test]
     fn uncertain_match_is_not_stoppable() {
         let listener = Listener {
             identity: Identity { pid: 1, seconds: 0, micros: 0 },
-            name: "test".into(), service: None, cwd: PathBuf::new(),
+            name: "test".into(), service: None, memory_bytes: None, cwd: PathBuf::new(),
             checkout: Checkout { repo: "/repo".into(), path: "/repo".into(), label: "test".into() },
             confirmed: false, ports: vec![], agent: None,
         };
@@ -455,6 +633,7 @@ mod tests {
         let listener = found.listeners.iter().find(|p| p.identity.pid == child.0.id() as i32).expect("fixture process");
         assert!(listener.confirmed);
         assert!(listener.ports.iter().any(|p| p.port == port));
+        assert!(listener.memory_bytes.is_some_and(|bytes| bytes > 0), "kernel memory measurement");
         let agent = listener.agent.as_ref().expect("Codex marker in fixture process");
         assert!(agent.exact);
         assert_eq!(agent.codex.as_deref(), Some(marker));
@@ -480,11 +659,12 @@ mod tests {
         let result = scan(&Project::folder(repo.into()), &[]);
         assert!(result.error.is_none(), "{:?}", result.error);
         let listener = result.listeners.iter().find(|p| p.ports.iter().any(|e| e.port == port)).expect("workspace listener");
+        assert!(listener.memory_bytes.is_some_and(|bytes| bytes > 0), "kernel memory measurement");
         let agent = listener.agent.as_ref().expect("agent metadata");
         assert!(agent.exact);
         assert_eq!(agent.t3.as_deref(), Some(expected.as_str()));
         let thread = agent.thread.as_ref().expect("resolved T3 thread");
         assert!(thread.link.is_some());
-        eprintln!("{} ({}) {} PID {} · {} · {} · {}", listener.title(), listener.name, listener.port_label(), listener.identity.pid, listener.repo_name(), thread.title, thread.link.as_deref().unwrap());
+        eprintln!("{} ({}) {} PID {} · {} · {} · {} · {}", listener.title(), listener.name, listener.port_label(), listener.identity.pid, listener.memory_label(), listener.repo_name(), thread.title, thread.link.as_deref().unwrap());
     }
 }
