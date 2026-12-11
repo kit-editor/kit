@@ -1,10 +1,13 @@
-//! Settings › Weergave: theme choice, per-theme colours and background picture, theme files.
+//! Settings › Weergave: fonts, theme choice, per-theme colours and background picture, theme files.
 
 use super::*;
 use crate::settings::{Backdrop, ColorRole, Settings};
 use crate::themes::{self, Catalog};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+use gpui_kit::component::searchable_list::{SearchableGroup, SearchableListItem, SearchableVec};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
 
 /// The live controls of the "Aanpassen" section; they always show the active theme.
@@ -15,7 +18,56 @@ pub(super) struct AppearanceControls {
     panels: Entity<SliderState>,
     /// Result of the last import, shown under the theme-files row.
     pub notice: Option<(SharedString, bool)>,
+    /// Made when Settings first opens: listing the installed fonts takes a moment.
+    fonts: Option<FontPickers>,
+    /// The themes tab picked, and the mode that was active then. A mode change brings the
+    /// tab back to the active mode.
+    pub theme_tab: Option<(ThemeMode, ThemeMode)>,
     _subscriptions: Vec<Subscription>,
+}
+
+struct FontPickers {
+    ui: Entity<SelectState<SearchableVec<FontChoice>>>,
+    code: Entity<SelectState<SearchableVec<SearchableGroup<FontChoice>>>>,
+    _subscriptions: [Subscription; 2],
+}
+
+/// A font family in a picker; the empty family stands for the default.
+#[derive(Clone)]
+struct FontChoice {
+    label: SharedString,
+    family: SharedString,
+}
+
+impl FontChoice {
+    fn default_font() -> Self {
+        Self { label: t("Default").into(), family: SharedString::default() }
+    }
+
+    fn family(name: &str) -> Self {
+        Self { label: SharedString::from(name.to_string()), family: SharedString::from(name.to_string()) }
+    }
+}
+
+impl SearchableListItem for FontChoice {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &SharedString {
+        &self.family
+    }
+}
+
+/// Whether a family is most likely monospaced, judged by its name: checking the glyphs would
+/// load every installed font.
+fn looks_monospaced(name: &str) -> bool {
+    const HINTS: [&str; 14] =
+        ["mono", "code", "courier", "consol", "menlo", "monaco", "fixed", "terminal", "andale", "iosevka", "inconsolata", "pragmata", "hack", "typewriter"];
+    let name = name.to_lowercase();
+    HINTS.iter().any(|h| name.contains(h))
 }
 
 impl AppearanceControls {
@@ -52,7 +104,7 @@ impl AppearanceControls {
             cx.subscribe_in(&code, window, slider),
             cx.subscribe_in(&panels, window, slider),
         ];
-        Self { editor_bg, accent, code, panels, notice: None, _subscriptions: subscriptions }
+        Self { editor_bg, accent, code, panels, notice: None, fonts: None, theme_tab: None, _subscriptions: subscriptions }
     }
 
     fn slider_values(&self, cx: &App) -> (f32, f32) {
@@ -72,10 +124,51 @@ impl AppearanceControls {
         self.accent.update(cx, |s, cx| s.set_value(accent, window, cx));
         self.code.update(cx, |s, cx| s.set_value(backdrop.code * 100., window, cx));
         self.panels.update(cx, |s, cx| s.set_value(backdrop.panels * 100., window, cx));
+        if let Some(fonts) = &self.fonts {
+            // A font this machine lacks shows as the default, which is what it renders in.
+            let shown = |name: &Option<String>| {
+                let name = name.clone().unwrap_or_default();
+                SharedString::from(if crate::settings::installed_fonts(cx).contains(&name) { name } else { String::new() })
+            };
+            let (ui, code) = (shown(&settings.ui_font), shown(&settings.code_font));
+            fonts.ui.update(cx, |s, cx| s.set_selected_value(&ui, window, cx));
+            fonts.code.update(cx, |s, cx| s.set_selected_value(&code, window, cx));
+        }
     }
 }
 
 impl KitApp {
+    /// Make the font pickers, the first time Settings opens.
+    pub(super) fn load_font_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.appearance.fonts.is_some() {
+            return;
+        }
+        let installed = crate::settings::installed_fonts(cx);
+        let mut ui_items = vec![FontChoice::default_font()];
+        ui_items.extend(installed.iter().map(|n| FontChoice::family(n)));
+        let (mono, other): (Vec<&String>, Vec<&String>) = installed.iter().partition(|n| looks_monospaced(n));
+        let code_items = vec![
+            SearchableGroup::new(t("Monospace")).item(FontChoice::default_font()).items(mono.into_iter().map(|n| FontChoice::family(n))),
+            SearchableGroup::new(t("Other fonts")).items(other.into_iter().map(|n| FontChoice::family(n))),
+        ];
+        let ui = cx.new(|cx| SelectState::new(SearchableVec::new(ui_items), None, window, cx).searchable(true));
+        let code = cx.new(|cx| SelectState::new(SearchableVec::new(code_items), None, window, cx).searchable(true));
+        let chosen = |family: &Option<SharedString>| family.as_ref().filter(|f| !f.is_empty()).map(|f| f.to_string());
+        let subscriptions = [
+            cx.subscribe_in(&ui, window, move |this, _, e: &SelectEvent<_>, window, cx| {
+                let SelectEvent::Confirm(family) = e;
+                let family = chosen(family);
+                this.update_settings(window, cx, |s| s.ui_font = family);
+            }),
+            cx.subscribe_in(&code, window, move |this, _, e: &SelectEvent<_>, window, cx| {
+                let SelectEvent::Confirm(family) = e;
+                let family = chosen(family);
+                this.update_settings(window, cx, |s| s.code_font = family);
+            }),
+        ];
+        self.appearance.fonts = Some(FontPickers { ui, code, _subscriptions: subscriptions });
+    }
+
     fn active_theme_name(cx: &App) -> String {
         Theme::global(cx).theme_name().to_string()
     }
@@ -147,13 +240,49 @@ impl KitApp {
         .detach();
     }
 
+    /// The themes tab shown: the active mode's, unless another was picked since that mode came on.
+    fn theme_tab(&self, cx: &App) -> ThemeMode {
+        let active = cx.theme().mode;
+        match self.appearance.theme_tab {
+            Some((picked, when)) if when == active => picked,
+            _ => active,
+        }
+    }
+
     pub(super) fn render_themes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let light = self.theme_grid(ThemeMode::Light, cx);
-        let dark = self.theme_grid(ThemeMode::Dark, cx);
+        let tab = self.theme_tab(cx);
+        let active = cx.theme().mode;
+        let ui = cx.theme();
+        let (primary, muted, border) = (ui.primary, ui.muted_foreground, ui.border);
+        // The mode Kit shows now carries a dot, so the tabs say which themes are in use.
+        let mode_tab = |label: &'static str, mode: ThemeMode| {
+            // Small and quiet: accent on the selected tab, muted like its label otherwise.
+            let color = if mode == tab { primary.opacity(0.9) } else { muted.opacity(0.7) };
+            let dot = (mode == active).then(|| div().flex_none().size(px(4.)).rounded_full().bg(color));
+            // Inside the tab's own box, so the selected tab's fill takes in the dot.
+            Tab::new().aria_label(label).child(h_flex().gap(px(5.)).items_center().children(dot).child(label))
+        };
+        let tabs = TabBar::new("theme-modes")
+            .segmented()
+            .small()
+            .selected_index(if tab.is_dark() { 1 } else { 0 })
+            .child(mode_tab(t("Light"), ThemeMode::Light))
+            .child(mode_tab(t("Dark"), ThemeMode::Dark))
+            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                let picked = if *ix == 1 { ThemeMode::Dark } else { ThemeMode::Light };
+                this.appearance.theme_tab = Some((picked, cx.theme().mode));
+                cx.notify();
+            }));
         v_flex()
-            .child(Self::section(t("Themes"), cx))
-            .child(Self::block(t("Light"), t("Used in light mode"), light, cx))
-            .child(Self::block(t("Dark"), t("Used in dark mode"), dark, cx))
+            .child(
+                h_flex()
+                    .pt_8()
+                    .pb_3()
+                    .items_center()
+                    .child(div().flex_1().text_sm().font_weight(FontWeight::MEDIUM).child(t("Themes")))
+                    .child(tabs),
+            )
+            .child(div().py_3().border_t_1().border_color(border).child(self.theme_grid(tab, cx)))
     }
 
     fn theme_grid(&self, mode: ThemeMode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -210,7 +339,18 @@ impl KitApp {
             .child(div().text_xs().truncate().text_color(label_color).child(name))
     }
 
-    pub(super) fn render_customize(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_customize(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tab = self.theme_tab(cx);
+        if tab != cx.theme().mode {
+            let (label, mode) = if tab.is_dark() { (t("Switch to dark mode"), ColorMode::Dark) } else { (t("Switch to light mode"), ColorMode::Light) };
+            let switch = Button::new("customize-switch-mode")
+                .outline()
+                .small()
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| this.update_settings(window, cx, |s| s.color_mode = mode)));
+            let text = if tab.is_dark() { t("Dark themes can be customized while dark mode is on") } else { t("Light themes can be customized while light mode is on") };
+            return v_flex().child(Self::section(t("Customize"), cx)).child(Self::row(text, "", switch, cx)).into_any_element();
+        }
         let name = Self::active_theme_name(cx);
         let tweaks = self.settings.tweaks(&name).cloned().unwrap_or_default();
         let ui = cx.theme();
@@ -272,6 +412,53 @@ impl KitApp {
                 d.child(Self::row(t("Visible behind code"), t("Keep it low so the code stays readable"), slider(&self.appearance.code), cx))
                     .child(Self::row(t("Visible behind sidebar"), "", slider(&self.appearance.panels), cx))
             })
+            .into_any_element()
+    }
+
+    /// Interface and code font, the code size, and a line of code to judge them by.
+    pub(super) fn render_fonts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use crate::settings::{FONT_SIZES, UI_FONT_SIZES};
+        let ui_size = self.size_stepper("ui-font", self.settings.ui_font_size, UI_FONT_SIZES, |s| &mut s.ui_font_size, cx);
+        let code_size = self.size_stepper("code-font", self.settings.code_font_size, FONT_SIZES, |s| &mut s.code_font_size, cx);
+        let picker = |select: Option<AnyElement>| div().w(px(200.)).children(select);
+        let fonts = self.appearance.fonts.as_ref();
+        let ui_picker = fonts.map(|f| Select::new(&f.ui).small().placeholder(t("Default")).menu_width(px(260.)).into_any_element());
+        let code_picker = fonts.map(|f| Select::new(&f.code).small().placeholder(t("Default")).menu_width(px(260.)).into_any_element());
+        let ui_control = h_flex().gap_3().items_center().child(picker(ui_picker)).child(ui_size);
+        let code_control = h_flex().gap_3().items_center().child(picker(code_picker)).child(code_size);
+
+        let theme = cx.theme();
+        let catalog = Catalog::global(cx);
+        let p = catalog.preview(theme.theme_name());
+        let (bg, text) = p.map(|p| (p.editor, p.text)).unwrap_or((theme.background, theme.foreground));
+        let ink = p.map(|p| p.ink).unwrap_or([theme.primary; 4]);
+        let span = |s: &'static str, c: Hsla| div().text_color(c).child(s);
+        let sample = h_flex()
+            .flex_wrap()
+            .child(span("fun ", ink[0]))
+            .child(span("greet", ink[2]))
+            .child(span("(name: ", text))
+            .child(span("String", ink[3]))
+            .child(span(") = ", text))
+            .child(span("\"Hello, $name 0O 1lI {}[]\"", ink[1]));
+        let preview = div()
+            .mt_1()
+            .mb_3()
+            .px_3()
+            .py_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(bg)
+            .font_family(theme.mono_font_family.clone())
+            .text_size(theme.mono_font_size)
+            .child(sample);
+
+        v_flex()
+            .child(Self::section(t("Fonts"), cx))
+            .child(Self::row(t("Interface font"), t("Everything outside the code"), ui_control, cx))
+            .child(Self::row(t("Code font"), t("Code, diffs and file paths"), code_control, cx))
+            .child(preview)
     }
 
     pub(super) fn render_theme_files(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -311,23 +498,6 @@ impl KitApp {
             .items_baseline()
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
             .when(!note.is_empty(), |d| d.child(div().text_xs().text_color(cx.theme().muted_foreground).child(note)))
-    }
-
-    /// A titled block whose control sits below the text (for wide controls).
-    fn block(title: &'static str, description: &'static str, content: impl IntoElement, cx: &App) -> impl IntoElement {
-        let ui = cx.theme();
-        v_flex()
-            .py_3()
-            .gap_3()
-            .border_t_1()
-            .border_color(ui.border)
-            .child(
-                v_flex()
-                    .gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-                    .child(div().text_sm().text_color(ui.muted_foreground).child(description)),
-            )
-            .child(content)
     }
 
     fn link(id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {

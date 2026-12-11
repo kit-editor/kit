@@ -1,7 +1,7 @@
 //! Sidebar navigation and the full-window settings page.
 
 use super::*;
-use crate::settings::{ColorMode, FONT_SIZES};
+use crate::settings::{ColorMode, Settings};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Icon;
 
@@ -28,6 +28,8 @@ impl KitApp {
             self.replace_settings(Settings::load(), cx);
             crate::themes::Catalog::reload(cx);
             self.appearance.notice = None;
+            self.appearance.theme_tab = None;
+            self.load_font_pickers(window, cx);
             self.settings.apply(window, cx);
             self.appearance.sync(&self.settings, window, cx);
             self.load_git_form(window, cx);
@@ -212,43 +214,12 @@ impl KitApp {
 
     fn render_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mode = self.settings.color_mode;
-        let size = self.settings.code_font_size as i32;
         let cards = h_flex()
             .gap_3()
             .child(self.mode_card(ColorMode::System, t("System"), mode, cx))
             .child(self.mode_card(ColorMode::Light, t("Light"), mode, cx))
             .child(self.mode_card(ColorMode::Dark, t("Dark"), mode, cx));
-        let stepper = {
-            let theme = cx.theme();
-            h_flex()
-                .gap_1()
-                .items_center()
-                .border_1()
-                .border_color(theme.border)
-                .rounded_full()
-                .px_1()
-                .child(
-                    Button::new("font-smaller")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(Lucide::Minus))
-                        .disabled(size <= *FONT_SIZES.start())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.update_settings(window, cx, |s| s.code_font_size = (s.code_font_size - 1.).max(*FONT_SIZES.start() as f32))
-                        })),
-                )
-                .child(div().w(px(28.)).text_center().text_sm().child(size.to_string()))
-                .child(
-                    Button::new("font-larger")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(Lucide::Plus))
-                        .disabled(size >= *FONT_SIZES.end())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.update_settings(window, cx, |s| s.code_font_size = (s.code_font_size + 1.).min(*FONT_SIZES.end() as f32))
-                        })),
-                )
-        };
+        let fonts = self.render_fonts(cx);
         let themes = self.render_themes(cx);
         let customize = self.render_customize(cx);
         let files = self.render_theme_files(cx);
@@ -257,11 +228,11 @@ impl KitApp {
         let muted = theme.muted_foreground;
         let border = theme.border;
         v_flex()
-            .child(Self::page_header(t("Appearance"), t("Theme, colors, background, font size and language"), cx))
+            .child(Self::page_header(t("Appearance"), t("Theme, colors, background, fonts and language"), cx))
             .child(div().pb_3().text_sm().font_weight(FontWeight::MEDIUM).child(t("Style")))
             .child(Self::row(t("Color mode"), t("Light or dark, or follow your system setting"), cards, cx))
-            .child(Self::row(t("Code font size"), t("Size of the code in the editor"), stepper, cx))
             .child(Self::row(t("Language"), t("The language of Kit's labels and messages"), language, cx))
+            .child(fonts)
             .child(themes)
             .child(customize)
             .child(files)
@@ -287,11 +258,60 @@ impl KitApp {
                                     let defaults = Settings::default();
                                     s.color_mode = defaults.color_mode;
                                     s.code_font_size = defaults.code_font_size;
+                                    s.ui_font_size = defaults.ui_font_size;
+                                    s.ui_font = defaults.ui_font;
+                                    s.code_font = defaults.code_font;
                                     s.light_theme = None;
                                     s.dark_theme = None;
                                 })
                             })),
                     ),
+            )
+    }
+
+    /// A − n + control for a font size within `range`.
+    pub(super) fn size_stepper(
+        &self,
+        id: &'static str,
+        size: f32,
+        range: std::ops::RangeInclusive<i32>,
+        field: fn(&mut Settings) -> &mut f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let size = size as i32;
+        let (min, max) = (*range.start(), *range.end());
+        let step = move |this: &mut Self, delta: i32, window: &mut Window, cx: &mut Context<Self>| {
+            this.update_settings(window, cx, |s| {
+                let value = field(s);
+                *value = (*value as i32 + delta).clamp(min, max) as f32;
+            })
+        };
+        let smaller = cx.listener(move |this, _: &ClickEvent, window, cx| step(this, -1, window, cx));
+        let larger = cx.listener(move |this, _: &ClickEvent, window, cx| step(this, 1, window, cx));
+        let theme = cx.theme();
+        h_flex()
+            .gap_1()
+            .items_center()
+            .border_1()
+            .border_color(theme.border)
+            .rounded_full()
+            .px_1()
+            .child(
+                Button::new(SharedString::from(format!("{id}-smaller")))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(Lucide::Minus))
+                    .disabled(size <= min)
+                    .on_click(smaller),
+            )
+            .child(div().w(px(28.)).text_center().text_sm().child(size.to_string()))
+            .child(
+                Button::new(SharedString::from(format!("{id}-larger")))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(Lucide::Plus))
+                    .disabled(size >= max)
+                    .on_click(larger),
             )
     }
 

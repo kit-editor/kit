@@ -25,6 +25,11 @@ pub struct Settings {
     pub sidebar_shortcut: String,
     /// Code font size in points.
     pub code_font_size: f32,
+    /// Interface text size in points: the base every other size and most spacing scale from.
+    pub ui_font_size: f32,
+    /// Font families; unset or not installed means the default.
+    pub ui_font: Option<String>,
+    pub code_font: Option<String>,
     /// Theme names; unset or unknown means the stock theme for that mode.
     pub light_theme: Option<String>,
     pub dark_theme: Option<String>,
@@ -192,6 +197,9 @@ impl Default for Settings {
             color_mode: ColorMode::System,
             sidebar_shortcut: crate::shortcuts::DEFAULT_SIDEBAR.into(),
             code_font_size: 13.0,
+            ui_font_size: 16.0,
+            ui_font: None,
+            code_font: None,
             light_theme: None,
             dark_theme: None,
             tweaks: BTreeMap::new(),
@@ -207,6 +215,27 @@ impl Default for Settings {
 }
 
 pub const FONT_SIZES: std::ops::RangeInclusive<i32> = 10..=22;
+/// Interface sizes; the UI has fixed-width parts that larger sizes would crowd.
+pub const UI_FONT_SIZES: std::ops::RangeInclusive<i32> = 12..=16;
+
+/// Font families installed on this machine, without hidden system ones. Listing them takes
+/// about a tenth of a second, so it happens once, and only when a font is chosen or listed.
+pub fn installed_fonts(cx: &App) -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| cx.text_system().all_font_names().into_iter().filter(|n| !n.starts_with('.')).collect())
+}
+
+/// A chosen family, when this machine has it (settings may come from another machine).
+fn chosen_font(name: Option<&str>, cx: &App) -> Option<SharedString> {
+    let name = name.filter(|n| !n.is_empty())?;
+    installed_fonts(cx).iter().any(|n| n == name).then(|| SharedString::from(name.to_string()))
+}
+
+/// The interface and code fonts GPUI Kit starts with.
+fn stock_fonts() -> (SharedString, SharedString) {
+    static STOCK: std::sync::OnceLock<(SharedString, SharedString)> = std::sync::OnceLock::new();
+    STOCK.get_or_init(|| { let t = Theme::default(); (t.font_family, t.mono_font_family) }).clone()
+}
 
 pub fn support_dir() -> Option<PathBuf> {
     Some(dirs::data_dir()?.join(crate::launch::app_name()))
@@ -334,7 +363,16 @@ impl Settings {
         let active = Theme::global(cx).theme_name().to_string();
         let backdrop = self.backdrop(&active);
         // A mode change reloads the theme, so these go on afterwards.
-        Theme::update(cx, |theme| theme.mono_font_size = px(self.code_font_size));
+        let config = { let t = Theme::global(cx); if t.mode.is_dark() { t.dark_theme.clone() } else { t.light_theme.clone() } };
+        let (stock_ui, stock_code) = stock_fonts();
+        let ui = chosen_font(self.ui_font.as_deref(), cx).or(config.font_family.clone()).unwrap_or(stock_ui);
+        let code = chosen_font(self.code_font.as_deref(), cx).or(config.mono_font_family.clone()).unwrap_or(stock_code);
+        Theme::update(cx, |theme| {
+            theme.mono_font_size = px(self.code_font_size);
+            theme.font_size = px((self.ui_font_size as i32).clamp(*UI_FONT_SIZES.start(), *UI_FONT_SIZES.end()) as f32);
+            theme.font_family = ui;
+            theme.mono_font_family = code;
+        });
         crate::backdrop::install(backdrop, cx);
     }
 }

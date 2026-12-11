@@ -855,6 +855,8 @@ impl KitApp {
                     if sort == RepoSort::Manual { drag.target(el, grouped) } else { el }
                 })
                 .w_full()
+                // ListItem defaults to the full base size; the rest of the sidebar is one step smaller.
+                .text_sm()
                 .rounded(cx.theme().radius)
                 .selected(selected)
                 .secondary_selected(entry_state.is_right_clicked())
