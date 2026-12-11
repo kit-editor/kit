@@ -1,9 +1,9 @@
 //! Read-only workspace process inspector, except for an explicit, confirmed signal to
-//! one accurately identified process. Poll only while its bottom tab is visible.
+//! accurately identified processes. Poll only while its bottom tab is visible.
 use super::*;
 use super::bottom::{BottomTab, TabParts};
 use crate::processes::{self, Group, GroupKey, GroupMode, Identity, Listener};
-use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
 use gpui_kit::component::tooltip::Tooltip;
 use std::collections::HashSet;
 use gpui_kit::assets::IconName as Lucide;
@@ -21,7 +21,7 @@ pub(super) struct ProcessView {
     scroll: ScrollHandle,
     selected: Option<Identity>,
     stopping: HashMap<Identity, Instant>,
-    pending: Option<Identity>,
+    pending: bool,
     polling: Option<Task<()>>,
     loaded: bool,
     error: Option<String>,
@@ -46,7 +46,7 @@ impl ProcessView {
         Self {
             rows: Vec::new(), filter_input, _filter_events: events, filter: initial.trim().to_lowercase(),
             grouping, collapsed: HashSet::new(),
-            scroll: ScrollHandle::new(), selected: None, stopping: HashMap::new(), pending: None,
+            scroll: ScrollHandle::new(), selected: None, stopping: HashMap::new(), pending: false,
             polling: None, loaded: false, error: None, notice: None,
         }
     }
@@ -60,6 +60,33 @@ impl ProcessView {
 
     fn groups(&self) -> Vec<Group<'_>> {
         processes::group_rows(self.rows.iter().filter(|p| self.visible(p)), self.grouping)
+    }
+
+    fn can_stop_in_group(&self, row: &Listener) -> bool {
+        row.confirmed && !self.stopping.contains_key(&row.identity)
+    }
+
+    fn apply_group_stop_results(&mut self, results: Vec<(Identity, Result<(), String>)>) {
+        let mut requested = 0;
+        let mut failed = 0;
+        let mut first_error = None;
+        for (id, result) in results {
+            match result {
+                Ok(()) => {
+                    self.stopping.insert(id, Instant::now());
+                    requested += 1;
+                }
+                Err(error) => {
+                    failed += 1;
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        self.notice = Some(if let Some(error) = first_error {
+            tf!("Stop requests sent: {n}; failed: {failed} — {error}", n = requested, failed = failed, error = error)
+        } else {
+            tf!("Stop requests sent: {n}", n = requested)
+        });
     }
 
     fn set_grouping(&mut self, grouping: GroupMode) {
@@ -145,14 +172,14 @@ impl KitApp {
     }
 
     fn confirm_stop_process(&mut self, row: Listener, force: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.processes.pending.is_some() || self.processes.error.is_some() || !row.confirmed { return; }
+        if self.processes.pending || self.processes.error.is_some() || !row.confirmed { return; }
         let title = if force { t("Force stop process?") } else { t("Stop process?") };
         let detail = tf!("Stop {repo} ({checkout}), PID {pid}, listening on {ports}? Dependent services may be affected.",
             repo = row.repo_name(), checkout = row.checkout.label, pid = row.identity.pid, ports = row.port_label());
         let action = if force { t("Force stop") } else { t("Stop process") };
         let answer = window.prompt(PromptLevel::Warning, title, Some(&detail), &[t("Cancel"), action], cx);
         let id = row.identity;
-        self.processes.pending = Some(id);
+        self.processes.pending = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let approved = answer.await == Ok(1);
@@ -160,7 +187,7 @@ impl KitApp {
                 Some(cx.background_spawn(async move { processes::stop(&row, force) }).await)
             } else { None };
             _ = this.update(cx, |this, cx| {
-                this.processes.pending = None;
+                this.processes.pending = false;
                 if let Some(result) = result {
                     match result {
                         Ok(()) => {
@@ -169,6 +196,40 @@ impl KitApp {
                         }
                         Err(error) => { this.processes.notice = Some(tf!("Could not stop process: {error}", error = error)); }
                     }
+                    this.refresh_processes(cx);
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn confirm_stop_group(&mut self, key: &GroupKey, window: &mut Window, cx: &mut Context<Self>) {
+        let view = &self.processes;
+        if view.pending || view.error.is_some() || *key == GroupKey::Flat { return; }
+        // Resolve the group from the latest scan, not the row index or title of the
+        // menu trigger. The filter (but not collapse state) bounds the selection.
+        let Some(group) = view.groups().into_iter().find(|g| &g.key == key) else { return; };
+        let rows: Vec<_> = group.rows.iter().copied().filter(|row| view.can_stop_in_group(row)).cloned().collect();
+        if rows.is_empty() { return; }
+        let skipped = group.rows.len() - rows.len();
+        let mut detail = tf!("Group: {group}\nShown processes to stop: {n}\nDependent services may be affected.", n = rows.len(), group = group.title);
+        if skipped > 0 {
+            detail.push('\n');
+            detail.push_str(&tf!("Unconfirmed or already stopping processes skipped: {n}.", n = skipped));
+        }
+        let answer = window.prompt(PromptLevel::Warning, t("Stop group processes?"), Some(&detail), &[t("Cancel"), t("Stop processes")], cx);
+        self.processes.pending = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            // Freeze the confirmed selection. New arrivals must not be stopped, and
+            // each identity is independently revalidated by the regular stop path.
+            let results = if answer.await == Ok(1) {
+                Some(cx.background_spawn(async move { processes::stop_group(&rows) }).await)
+            } else { None };
+            _ = this.update(cx, |this, cx| {
+                this.processes.pending = false;
+                if let Some(results) = results {
+                    this.processes.apply_group_stop_results(results);
                     this.refresh_processes(cx);
                 }
                 cx.notify();
@@ -219,12 +280,11 @@ impl KitApp {
                 menu
             });
         let headline = h_flex().px_3().h(px(28.)).flex_none().gap_2().border_b_1().border_color(border)
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(self.project.name.clone()))
-            .child(div().text_xs().text_color(muted).child(t("Workspace")))
             .child(div().flex_1())
             .child(group_picker)
             .child(div().w(px(180.)).child(Input::new(&view.filter_input).xsmall()))
-            .child(div().text_xs().text_color(muted).child(t("Live")));
+            .child(h_flex().gap_1().flex_none().child(dot(success))
+                .child(div().text_xs().text_color(success).child(t("Live"))));
         let body = if let Some(row) = selected {
             let detail = self.process_detail(row, cx);
             h_flex().flex_1().min_h_0().items_start().child(list).child(detail).into_any_element()
@@ -276,13 +336,28 @@ impl KitApp {
             .child(div().text_xs().flex_none().child(format!("({})", group.rows.len()))).test_support();
         let link = group.link.clone();
         let memory = group.memory_label();
-        h_flex().w_full().flex_none().gap_1p5().px_2().py(px(3.)).rounded(px(4.))
+        let stoppable = group.rows.iter().filter(|row| view.can_stop_in_group(row)).count();
+        let disabled = view.pending || view.error.is_some() || stoppable == 0;
+        let stop_label = if stoppable > 0 && stoppable < group.rows.len() {
+            if stoppable == 1 { t("Stop process…").into() } else { tf!("Stop {n} processes…", n = stoppable) }
+        } else { t("Stop all processes…").into() };
+        let owner = cx.entity().downgrade();
+        // Keep an open menu attached to the same group if live polling reorders it.
+        h_flex().id(SharedString::from(format!("process-group-header:{key:?}"))).w_full().flex_none().gap_1p5().px_2().py(px(3.)).rounded(px(4.))
             .bg(theme.secondary).text_color(theme.muted_foreground)
             .child(toggle)
             .children(link.map(|url| Button::new(("process-group-link", index)).ghost().xsmall().icon(Icon::new(Lucide::ExternalLink).size(px(12.)))
                 .tooltip(t("Open thread")).on_click(move |_, _, cx| cx.open_url(&url))))
             .child(div().id(("process-group-memory", index)).text_xs().flex_none().child(memory)
                 .tooltip(|window, cx| Tooltip::new(t("Combined process memory")).build(window, cx)))
+            .context_menu(move |menu, _, _| {
+                let owner = owner.clone();
+                let key = key.clone();
+                menu.item(PopupMenuItem::new(stop_label.clone()).icon(Icon::new(Lucide::Square)).danger().disabled(disabled)
+                    .on_click(move |_, window, cx| {
+                        _ = owner.update(cx, |this, cx| this.confirm_stop_group(&key, window, cx));
+                    }))
+            })
     }
 
     fn process_row(&self, row: &Listener, grouped: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -323,7 +398,7 @@ impl KitApp {
         let (muted, link, success, warning) = (theme.muted_foreground, theme.link, theme.success, theme.warning);
         let stopping = self.processes.stopping.get(&row.identity);
         let force = stopping.is_some_and(|at| at.elapsed() >= Duration::from_secs(5));
-        let pending = self.processes.pending.is_some();
+        let pending = self.processes.pending;
         let badge = if stopping.is_some() { t("Stop requested") } else if row.confirmed { t("Confirmed") } else { t("Possible match") };
         let selected = row.clone();
         let mut details = v_flex().id("process-details").flex_1().min_w_0().min_h_0().overflow_y_scroll()
@@ -426,6 +501,20 @@ mod tests {
                 |window, cx| cx.new(|cx| KitApp::new(project, window, cx))).unwrap()
         });
         cx.run_until_parked();
+        let stop_menu = |cx: &mut TestAppContext, index: usize, label: &str, disabled: bool| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.right_click(("process-group", index), cx);
+            }).unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let mut menu = window.within("popup-menu");
+                assert_eq!(menu.find(0usize).label(), Some(label));
+                assert_eq!(menu.find(0usize).disabled().unwrap_or(false), disabled);
+                if !disabled { menu.click(0usize, cx); }
+            }).unwrap();
+        };
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |app, cx| {
                 // Open the panel with a fixture snapshot, not a real process scan or T3 call.
@@ -448,8 +537,19 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find(("process-memory", 100usize)).is_none());
             assert!(window.try_find(("process-memory", 101usize)).is_some());
+        }).unwrap();
 
+        // The right-click action also works on a collapsed group, and targets only
+        // that repository rather than all workspace listeners.
+        stop_menu(cx, 0usize, crate::t("Stop all processes…"), false);
+        assert!(cx.pending_prompt().unwrap().1.contains("Group: api\nShown processes to stop: 1"));
+        cx.simulate_prompt_answer(crate::t("Cancel"));
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, window, cx| {
             view.update(cx, |app, cx| {
+                assert!(!app.processes.pending);
+                assert!(app.processes.stopping.is_empty());
                 app.processes.set_grouping(GroupMode::Thread);
                 assert_eq!(app.processes.groups()[0].memory_label(), "800.0 MB");
                 cx.notify();
@@ -461,5 +561,54 @@ mod tests {
             assert!(window.try_find(("process-memory", 100usize)).is_some());
             assert!(window.try_find(("process-memory", 101usize)).is_some());
         }).unwrap();
+
+        // Thread grouping spans repositories; one confirmation covers both.
+        stop_menu(cx, 0usize, crate::t("Stop all processes…"), false);
+        assert!(cx.pending_prompt().unwrap().1.contains("Group: Shared agent thread\nShown processes to stop: 2"));
+        cx.simulate_prompt_answer(crate::t("Cancel"));
+        cx.run_until_parked();
+
+        // A search bounds the action to the displayed processes, even though the
+        // remaining listener is in the same thread.
+        cx.update_window(window, |_, _, cx| {
+            view.update(cx, |app, cx| {
+                app.processes.filter = "8080".into();
+                app.processes.reselect();
+                cx.notify();
+            });
+        }).unwrap();
+        stop_menu(cx, 0usize, crate::t("Stop all processes…"), false);
+        assert!(cx.pending_prompt().unwrap().1.contains("Group: Shared agent thread\nShown processes to stop: 1"));
+        cx.simulate_prompt_answer(crate::t("Cancel"));
+        cx.run_until_parked();
+
+        // Possible matches are excluded and explicitly identified in confirmation.
+        cx.update_window(window, |_, _, cx| {
+            view.update(cx, |app, cx| {
+                app.processes.filter.clear();
+                app.processes.rows[1].confirmed = false;
+                cx.notify();
+            });
+        }).unwrap();
+        stop_menu(cx, 0usize, crate::t("Stop process…"), false);
+        let detail = cx.pending_prompt().unwrap().1;
+        assert!(detail.contains("Group: Shared agent thread\nShown processes to stop: 1"));
+        assert!(detail.contains("Unconfirmed or already stopping processes skipped: 1"));
+        cx.simulate_prompt_answer(crate::t("Cancel"));
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, _, cx| {
+            view.update(cx, |app, cx| {
+                let id = app.processes.rows[0].identity;
+                let other = app.processes.rows[1].identity;
+                app.processes.apply_group_stop_results(vec![(id, Ok(())), (other, Err("stale".into()))]);
+                assert!(app.processes.stopping.contains_key(&id));
+                assert!(!app.processes.stopping.contains_key(&other));
+                assert_eq!(app.processes.notice.as_deref(), Some("Stop requests sent: 1; failed: 1 — stale"));
+                cx.notify();
+            });
+        }).unwrap();
+        stop_menu(cx, 0usize, crate::t("Stop all processes…"), true);
+        assert!(!cx.has_pending_prompt());
     }
 }

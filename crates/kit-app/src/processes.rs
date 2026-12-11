@@ -464,6 +464,12 @@ pub fn stop(listener: &Listener, force: bool) -> Result<(), String> {
     { let _ = force; Err(crate::t("Process detection is available on macOS").into()) }
 }
 
+/// Request a graceful stop for each explicitly confirmed member independently.
+/// A stale identity or other failure must not prevent stopping the remaining members.
+pub fn stop_group(listeners: &[Listener]) -> Vec<(Identity, Result<(), String>)> {
+    listeners.iter().map(|listener| (listener.identity, stop(listener, false))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,7 +612,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn scans_a_real_child_and_only_stops_the_confirmed_identity() {
+    fn scans_real_children_and_stops_only_the_confirmed_group_identities() {
         use std::process::{Child, Stdio};
         use std::time::{Duration, Instant};
         struct ChildGuard(Child);
@@ -615,38 +621,55 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let marker = "11111111-2222-3333-4444-555555555555";
-        let child = Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "processes::tests::child_listener_fixture"])
-            .current_dir(dir.path())
-            .env("KIT_CHILD_LISTENER_DIR", dir.path())
-            .env_remove("T3CODE_THREAD_ID")
-            .env("CODEX_THREAD_ID", marker)
-            .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        let mut child = ChildGuard(child);
-        let started = Instant::now();
-        while !dir.path().join("port").exists() && started.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let port: u16 = std::fs::read_to_string(dir.path().join("port")).unwrap().parse().unwrap();
+        let spawn_child = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            let child = ChildGuard(Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "processes::tests::child_listener_fixture"])
+                .current_dir(&path)
+                .env("KIT_CHILD_LISTENER_DIR", &path)
+                .env_remove("T3CODE_THREAD_ID")
+                .env("CODEX_THREAD_ID", marker)
+                .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+            let started = Instant::now();
+            while !path.join("port").exists() && started.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let port: u16 = std::fs::read_to_string(path.join("port")).unwrap().parse().unwrap();
+            (child, port)
+        };
+        let (mut child, port) = spawn_child("first");
+        let (mut second, _) = spawn_child("second");
+        let (mut untouched, _) = spawn_child("untouched");
         let project = Project::folder(dir.path().canonicalize().unwrap());
         let found = scan(&project, &[]);
         let listener = found.listeners.iter().find(|p| p.identity.pid == child.0.id() as i32).expect("fixture process");
+        let second_listener = found.listeners.iter().find(|p| p.identity.pid == second.0.id() as i32).expect("second fixture process");
+        let untouched_listener = found.listeners.iter().find(|p| p.identity.pid == untouched.0.id() as i32).expect("unselected fixture process");
         assert!(listener.confirmed);
         assert!(listener.ports.iter().any(|p| p.port == port));
         assert!(listener.memory_bytes.is_some_and(|bytes| bytes > 0), "kernel memory measurement");
         let agent = listener.agent.as_ref().expect("Codex marker in fixture process");
         assert!(agent.exact);
         assert_eq!(agent.codex.as_deref(), Some(marker));
-        let mut stale = listener.clone();
+        let mut stale = untouched_listener.clone();
         stale.identity.micros ^= 1;
         assert!(stop(&stale, false).is_err());
-        assert!(child.0.try_wait().unwrap().is_none());
-        stop(listener, false).unwrap();
-        let started = Instant::now();
-        while child.0.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(20));
+        assert!(untouched.0.try_wait().unwrap().is_none());
+        let results = stop_group(&[stale.clone(), listener.clone(), second_listener.clone()]);
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].0, stale.identity);
+        assert!(results[0].1.is_err());
+        assert_eq!(results[1], (listener.identity, Ok(())));
+        assert_eq!(results[2], (second_listener.identity, Ok(())));
+        for fixture in [&mut child, &mut second] {
+            let started = Instant::now();
+            while fixture.0.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(fixture.0.try_wait().unwrap().is_some());
         }
-        assert!(child.0.try_wait().unwrap().is_some());
+        assert!(untouched.0.try_wait().unwrap().is_none());
     }
 
     /// Explicit live proof only (never starts a process or sends a message).
