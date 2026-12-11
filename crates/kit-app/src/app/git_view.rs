@@ -669,8 +669,15 @@ impl KitApp {
         let theme = cx.theme();
         let (muted, hover, active_bg) = (theme.muted_foreground, theme.list_hover, theme.list_active);
         let (added, removed) = (change.added, change.removed);
-        let source_path = self.selected_worktree().map(|wt| wt.path.join(&change.path));
+        let worktree = self.selected_worktree().map(|wt| wt.path.clone());
+        let source_path = worktree.as_ref().map(|wt| wt.join(&change.path));
         let source_disabled = folder || change.status == Status::Deleted || source_path.is_none();
+        let actions = worktree.filter(|_| !folder).map(|worktree| {
+            let against = self.against_in(&worktree);
+            let delete = (change.status != Status::Deleted).then(|| super::file_actions::FileAction::GitDelete(worktree.clone(), change.path.clone()));
+            let revert = (change.status != Status::Untracked).then(|| super::file_actions::FileAction::Revert(worktree, change.clone(), against));
+            (delete, revert)
+        });
         let owner = cx.entity().downgrade();
         let tip: SharedString = match &change.old_path {
             Some(old) => format!("{}: {old} → {}", change.status.describe(), change.path).into(),
@@ -685,6 +692,7 @@ impl KitApp {
         h_flex()
             // By path: rows of different groups share one list, so an index would repeat.
             .id(SharedString::from(format!("git-row:{}", change.path)))
+            .test_support()
             .h(px(26.))
             .when(nested, |d| d.pl_6())
             .when(!nested, |d| d.pl_2())
@@ -702,17 +710,24 @@ impl KitApp {
             .child(div().flex_1().min_w_0().truncate().text_xs().text_color(muted).children(dir))
             .child(counts)
             .context_menu(move |menu, _, _| {
-                let owner = owner.clone();
+                let source_owner = owner.clone();
                 let path = source_path.clone();
-                menu.item(PopupMenuItem::new(t("Jump to source"))
+                let mut menu = menu.item(PopupMenuItem::new(t("Jump to source"))
                     .icon(Icon::new(Lucide::Code))
                     .action(Box::new(JumpToSource))
                     .disabled(source_disabled)
                     .on_click(move |_, window, cx| {
                         if let Some(path) = &path {
-                            _ = owner.update(cx, |this, cx| this.open_in_code(path.clone(), None, window, cx));
+                            _ = source_owner.update(cx, |this, cx| this.open_in_code(path.clone(), None, window, cx));
                         }
-                    }))
+                    }));
+                if let Some((delete, revert)) = &actions {
+                    menu = menu.separator();
+                    for action in [delete, revert].into_iter().flatten() {
+                        menu = menu.item(action.clone().menu_item(owner.clone()));
+                    }
+                }
+                menu
             })
     }
 

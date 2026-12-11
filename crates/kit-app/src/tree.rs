@@ -265,6 +265,26 @@ pub fn keep_expanded(items: &[TreeItem], ids: &std::collections::HashSet<SharedS
     }
 }
 
+/// Changed paths can appear or disappear as Git status refreshes. Existing
+/// folders keep their expansion, while new folders reveal their changed files.
+pub fn keep_changed_expansion(items: &[TreeItem], previous: &[TreeItem]) {
+    fn collect(items: &[TreeItem], states: &mut HashMap<SharedString, bool>) {
+        for item in items.iter().filter(|item| item.is_folder()) {
+            states.insert(item.id.clone(), item.is_expanded());
+            collect(&item.children, states);
+        }
+    }
+    fn apply(items: &[TreeItem], states: &HashMap<SharedString, bool>) {
+        for item in items.iter().filter(|item| item.is_folder()) {
+            _ = item.clone().expanded(states.get(&item.id).copied().unwrap_or(true));
+            apply(&item.children, states);
+        }
+    }
+    let mut states = HashMap::new();
+    collect(previous, &mut states);
+    apply(items, &states);
+}
+
 /// Change the expansion of selected subtrees (or the entire tree when targets is None).
 /// Consume each clone rather than cloning a subtree again for each folder.
 fn set_expansion(mut item: TreeItem, targets: Option<&HashSet<SharedString>>, expanded: bool) -> TreeItem {

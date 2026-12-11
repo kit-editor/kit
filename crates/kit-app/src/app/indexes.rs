@@ -162,7 +162,7 @@ impl KitApp {
         })
     }
 
-    fn on_files_changed(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+    pub(super) fn on_files_changed(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let hit: Vec<IndexId> = (0..self.indexes.slots.len())
             .filter(|&i| paths.iter().any(|p| self.indexes.slots[i].covers(p)))
             .map(|i| IndexId(i as u16))

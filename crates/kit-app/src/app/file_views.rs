@@ -32,6 +32,7 @@ impl FileView {
 pub(super) struct ChangedFiles {
     pub(super) statuses: Rc<TreeStatuses>,
     pub(super) checkout_labels: Rc<HashMap<PathBuf, String>>,
+    pub(super) items: Vec<TreeItem>,
     loading: bool,
     refresh_pending: bool,
     error: Option<String>,
@@ -146,6 +147,9 @@ pub(super) fn finder_item(path: PathBuf) -> PopupMenuItem {
 /// The file under the pointer, not necessarily the selected or open file.
 pub(super) fn file_context_menu(menu: PopupMenu, file: Option<FileRef>, path: PathBuf, on_disk: bool, owner: WeakEntity<KitApp>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let copy_path = path.clone();
+    let delete = super::file_actions::FileAction::Delete(path.clone());
+    let delete_owner = owner.clone();
+    let can_delete = on_disk && !path.to_string_lossy().contains('\u{fffd}');
     menu.submenu(t("Copy Path/Reference"), window, cx, move |menu, _, _| {
         menu.min_w(px(420.)).max_w(px(500.))
             .item(CopyPathKind::Absolute.item(&copy_path))
@@ -157,6 +161,7 @@ pub(super) fn file_context_menu(menu: PopupMenu, file: Option<FileRef>, path: Pa
                 _ = owner.update(cx, |this, cx| this.find_file_usages(file, cx));
             })))
         .when(on_disk, |menu| menu.item(finder_item(path)))
+        .when(can_delete, |menu| menu.separator().item(delete.menu_item(delete_owner)))
 }
 
 impl KitApp {
@@ -374,6 +379,107 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use std::{path::Path, time::Duration};
 
+    #[gpui_kit::test]
+    fn all_changed_files_shows_git_paths_even_when_the_repository_has_no_changed_source_files(cx: &mut gpui_kit::TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let indexation = root.join("marcando-indexation");
+        let api = root.join("marcando-api");
+        let clean = root.join("clean-repo");
+        let git = |repo: &Path, args: &[&str]| {
+            let result = std::process::Command::new("git").current_dir(repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        };
+        for repo in [&indexation, &api, &clean] {
+            std::fs::create_dir(repo).unwrap();
+            git(repo, &["init", "-q", "-b", "master"]);
+            std::fs::write(repo.join("App.kt"), "class App\n").unwrap();
+        }
+        std::fs::create_dir_all(indexation.join(".codex/environments")).unwrap();
+        std::fs::create_dir_all(indexation.join("docs/http")).unwrap();
+        for path in [".codex/environments/environment.toml", "docs/http/reindex.http", "docs/http/suspend.http", "docs/http/removed.http"] {
+            std::fs::write(indexation.join(path), "before\n").unwrap();
+        }
+        for repo in [&indexation, &api, &clean] {
+            git(repo, &["add", "."]);
+            git(repo, &["commit", "-qm", "initial"]);
+        }
+        for path in [".codex/environments/environment.toml", "docs/http/reindex.http", "docs/http/suspend.http"] {
+            std::fs::write(indexation.join(path), "after\n").unwrap();
+        }
+        std::fs::remove_file(indexation.join("docs/http/removed.http")).unwrap();
+        std::fs::write(indexation.join("docs/http/new.http"), "new\n").unwrap();
+        std::fs::write(api.join("App.kt"), "class Modified\n").unwrap();
+        let repos = vec![api.clone(), indexation.clone(), clean.clone()];
+        let workspace = crate::settings::Workspace {
+            name: "Changed test".into(), repos: repos.clone(),
+            groups: vec![crate::settings::RepoGroup { name: "Core".into(), repos, ..Default::default() }],
+            ..Default::default()
+        };
+        let project = workspace.project().unwrap();
+        let (window, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::themes::Catalog::reload(cx);
+            crate::bind_keys(cx);
+            cx.set_global(crate::Projects::default());
+            gpui_kit::open_window(WindowOptions { window_bounds: Some(WindowBounds::centered(None, size(px(1000.), px(650.)), cx)), ..Default::default() }, cx,
+                |window, cx| cx.new(|cx| {
+                    let mut app = KitApp::new(project, window, cx);
+                    app.settings.workspaces.push(workspace);
+                    app
+                })).unwrap()
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, cx| {
+            view.update(cx, |app, cx| app.set_file_view(FileView::Changed, cx));
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            let app = view.read(cx);
+            assert_eq!(app.sections.len(), 1);
+            let tree = app.sections[0].tree.read(cx);
+            assert!(tree.index_of(&"dir:marcando-indexation".into()).is_some());
+            assert!(tree.index_of(&"dir:clean-repo".into()).is_none());
+            assert!(tree.index_of(&"marcando-api/App.kt".into()).is_some());
+            assert!(tree.index_of(&"marcando-indexation/App.kt".into()).is_none());
+            for path in [".codex/environments/environment.toml", "docs/http/reindex.http", "docs/http/suspend.http", "docs/http/new.http", "docs/http/removed.http"] {
+                let id = format!("marcando-indexation/{path}");
+                assert!(!app.workspace_tree.files.contains_key(id.as_str()), "{id} is outside the symbol index");
+                let row = tree.index_of(&id.into()).expect("Git path appears in the tree");
+                assert_eq!(tree.entry(row).unwrap().item().label.as_ref(), Path::new(path).file_name().unwrap().to_str().unwrap());
+            }
+            let row = tree.index_of(&"marcando-indexation/docs/http/reindex.http".into()).unwrap();
+            window.render_frame(cx);
+            window.click(("file-tree-row", row), cx);
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            let app = view.read(cx);
+            let tab = app.active_diff().unwrap();
+            assert_eq!(tab.abs_path(), indexation.join("docs/http/reindex.http"));
+            assert!(tab.patch.as_ref().unwrap().contains("+after"));
+            let row = app.sections[0].tree.read(cx).index_of(&"marcando-indexation/docs/http/new.http".into()).unwrap();
+            window.render_frame(cx);
+            window.right_click(("file-tree-row", row), cx);
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let mut menu = window.within("popup-menu");
+            assert_eq!(menu.find(3usize).label(), Some(crate::t("Delete")));
+            menu.click(3usize, cx);
+        }).unwrap();
+        cx.simulate_prompt_answer(crate::t("Delete"));
+        cx.run_until_parked();
+        assert!(!indexation.join("docs/http/new.http").exists());
+        cx.update_window(window, |_, _, cx| {
+            let app = view.read(cx);
+            assert!(app.sections[0].tree.read(cx).index_of(&"marcando-indexation/docs/http/new.http".into()).is_none());
+            assert!(app.sections[0].tree.read(cx).index_of(&"marcando-indexation/docs/http/reindex.http".into()).is_some());
+        }).unwrap();
+    }
+
     #[::core::prelude::v1::test]
     fn finder_resolves_real_folder_rows_to_their_absolute_path() {
         let root = Path::new("/workspace");
@@ -470,7 +576,8 @@ mod tests {
             assert_eq!(tooltip.find("root-tooltip-branch").value(), Some("feature/tooltip"));
             let breakdown = [tf!("{n} new", n = 1), tf!("{n} changed", n = 1), tf!("{n} removed", n = 1)].join(" · ");
             assert_eq!(tooltip.find("root-tooltip-changes").value(), Some(breakdown.as_str()));
-            window.click(("file-tree-row", 0usize), cx);
+            // New changed folders are already expanded on entering the view.
+            assert!(view.read(cx).tree_state.read(cx).entry(0).unwrap().is_expanded());
             window.render_frame(cx);
             let state = view.read(cx).tree_state.read(cx);
             let module = state.entry(0).unwrap().item();

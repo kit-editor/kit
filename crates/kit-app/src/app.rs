@@ -19,6 +19,7 @@ mod blame;
 mod bottom;
 mod diff_nav;
 mod diff_notes;
+mod file_actions;
 mod file_views;
 mod file_selection;
 mod appearance;
@@ -87,6 +88,7 @@ pub struct KitApp {
     file_selection: Option<file_selection::FileSelection>,
     file_view: file_views::FileView,
     file_view_empty: bool,
+    file_action_pending: bool,
     changed_files: file_views::ChangedFiles,
     sections: Vec<sidebar_sections::Section>,
     section_scroll: ScrollHandle,
@@ -212,6 +214,7 @@ impl KitApp {
             file_selection: None,
             file_view: Default::default(),
             file_view_empty: true,
+            file_action_pending: false,
             changed_files: Default::default(),
             sections: Vec::new(),
             section_scroll: ScrollHandle::new(),
@@ -745,22 +748,20 @@ impl KitApp {
         let workspace = self.settings.workspace_index(&self.project).map(|i| &self.settings.workspaces[i]);
         self.active_file_tree = if self.file_view == file_views::FileView::Changed && let Some(index) = self.index() {
             let members = if workspace.is_some() { self.project.members.as_slice() } else { &[] };
-            Rc::new(crate::tree::build_changed(index, members, &self.workspace_tree, &self.changed_files.statuses))
+            let tree = crate::tree::build_changed(index, members, &self.workspace_tree, &self.changed_files.statuses);
+            crate::tree::keep_changed_expansion(&tree.items, &self.changed_files.items);
+            self.changed_files.items = tree.items.clone();
+            Rc::new(tree)
         } else {
             self.workspace_tree.clone()
         };
         let items = self.file_view_items(crate::tree::visible_items(&self.active_file_tree.items, self.settings.folder_rules(&self.project)));
         self.file_view_empty = items.is_empty();
-        if matches!(self.file_view, file_views::FileView::Packages | file_views::FileView::Changed) {
+        if self.file_view == file_views::FileView::Packages {
             let expanded: std::collections::HashSet<_> = self.sections.iter().map(|s| &s.tree).chain([&self.tree_state]).flat_map(|state| {
                 let state = state.read(cx);
-                let entries = (0..).map_while(|i| state.entry(i));
-                if self.file_view == file_views::FileView::Changed {
-                    // Entering from Workspace only needs the rows currently expanded on screen.
-                    entries.filter(|entry| entry.is_expanded()).map(|e| e.item().id.clone()).collect::<Vec<_>>()
-                } else {
-                    entries.filter(|entry| entry.is_root()).flat_map(|e| crate::tree::expanded_ids(std::slice::from_ref(e.item()))).collect()
-                }
+                (0..).map_while(|i| state.entry(i)).filter(|entry| entry.is_root())
+                    .flat_map(|e| crate::tree::expanded_ids(std::slice::from_ref(e.item()))).collect::<Vec<_>>()
             }).collect();
             crate::tree::keep_expanded(&items, &expanded);
         }

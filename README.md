@@ -189,7 +189,8 @@ publiceert de workflow geen release. De API-key en certificaat mogen nooit in Gi
 ### Hoe Kit updates vindt
 
 Kit controleert bij het opstarten en daarna om de zes uur, of op verzoek via **Help → Check for
-updates**. Links van Settings staat het downloadicoon: een stip betekent dat er een nieuwere
+updates**. Kit biedt meteen de nieuwste stabiele release aan en slaat tussenversies over
+(bijvoorbeeld 0.1.2 → 0.1.4). Links van Settings staat het downloadicoon: een stip betekent dat er een nieuwere
 stabiele versie is, en de knop vult van links naar rechts volgens het werkelijke downloadpercentage. Na verificatie kiest de
 gebruiker **Restart to update**; Kit verwisselt de twee appbundles atomair op hetzelfde volume en
 start de nieuwe versie nadat het oude proces gestopt is. De instellingen, reviews, werkruimtes en

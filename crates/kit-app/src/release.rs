@@ -128,6 +128,8 @@ pub fn check() -> Result<Option<Release>> {
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("release.json");
+    // Every release is a complete app bundle: upgrade directly to the latest
+    // stable release, regardless of how many intermediate versions exist.
     let url = format!("{REPO}/releases/latest");
     let status = get(&url, None, JSON, &file, MAX_JSON, None)?;
     if status == 200 { return select_release(&fs::read(file)?, &current, asset_name()?); }
@@ -336,6 +338,17 @@ mod tests {
         assert!(select(&metadata, Version::new(1, 0, 0)).is_err());
         metadata["assets"][0]["name"] = json!("Kit-macos-other.zip");
         assert!(select(&metadata, Version::new(1, 0, 0)).is_err());
+    }
+
+    #[test]
+    fn upgrades_directly_to_the_latest_release_across_version_gaps() {
+        let mut latest = metadata();
+        latest["tag_name"] = json!("v0.1.4");
+        let json = serde_json::to_vec(&latest).unwrap();
+        for patch in [2, 3] {
+            let release = select_release(&json, &Version::new(0, 1, patch), "Kit-macos-arm64.zip").unwrap().unwrap();
+            assert_eq!(release.version, Version::new(0, 1, 4));
+        }
     }
 
     #[test]

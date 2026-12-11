@@ -327,6 +327,77 @@ pub fn changes(wt: &Worktree, against: Against) -> Result<Changes, String> {
     Ok(Changes { files, unversioned, against })
 }
 
+/// A single file within this checkout. Never follow a directory symlink outside it,
+/// accept a collapsed untracked directory, or operate on Git's metadata.
+pub fn checked_file_path(dir: &Path, path: &str) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let invalid = || crate::t("This is not a file in the worktree.").to_string();
+    if path.is_empty() || path.ends_with('/') || path.contains('\u{fffd}') { return Err(invalid()); }
+    let mut full = dir.canonicalize().map_err(|e| e.to_string())?;
+    let mut parts = Path::new(path).components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else { return Err(invalid()); };
+        if name.to_string_lossy().eq_ignore_ascii_case(".git") { return Err(invalid()); }
+        full.push(name);
+        match std::fs::symlink_metadata(&full) {
+            Ok(meta) if parts.peek().is_some() && !meta.file_type().is_dir() => return Err(invalid()),
+            Ok(meta) if parts.peek().is_none() && !(meta.is_file() || meta.file_type().is_symlink()) => return Err(invalid()),
+            Ok(_) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}, // a deleted file may need restoring
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(full)
+}
+
+/// Restore the displayed version of one tracked file in both the index and the
+/// working tree. A rename has two paths. No other path or commit is changed.
+pub fn revert_file(dir: &Path, change: &Change, against: &Against) -> Result<Vec<PathBuf>, String> {
+    if change.status == Status::Untracked { return Err(crate::t("Unversioned files cannot be reverted.").into()); }
+    let paths: Vec<&str> = std::iter::once(change.path.as_str()).chain(change.old_path.as_deref()).collect();
+    let files = paths.iter().map(|p| checked_file_path(dir, p)).collect::<Result<Vec<_>, _>>()?;
+
+    // The menu may have been open while an external Git command changed the list.
+    // In particular, never revert a different or no-longer-corresponding rename.
+    let names = run(dir, &["diff", "--no-ext-diff", "--name-status", "-z", "-M", &against.rev, "--"])?;
+    if !parse_name_status(&names).iter().any(|c| c.path == change.path && c.old_path == change.old_path) {
+        return Err(crate::t("This change is no longer in the list. Refresh and try again.").into());
+    }
+
+    // Literal pathspecs still match descendants of a directory. Check both trees
+    // for directory/file replacements, submodules, and unexpected index entries.
+    let entries = |args: &[&str]| -> Result<String, String> {
+        let mut command = vec!["--literal-pathspecs"];
+        command.extend_from_slice(args);
+        command.extend_from_slice(&paths);
+        run(dir, &command)
+    };
+    let source = entries(&["ls-tree", "-z", &against.rev, "--"])?;
+    let index = entries(&["ls-files", "--stage", "-z", "--"])?;
+    let checked_entries = |data: &str| -> Result<Vec<String>, String> {
+        data.split_terminator('\0').map(|entry| {
+            let (info, path) = entry.split_once('\t').ok_or("invalid Git entry")?;
+            if !paths.contains(&path) || info.starts_with("040000 ") || info.starts_with("160000 ") {
+                return Err(crate::t("Cannot revert a directory or submodule as a file.").into());
+            }
+            Ok(path.to_owned())
+        }).collect()
+    };
+    checked_entries(&source)?;
+    let indexed = checked_entries(&index)?;
+    for (path, file) in paths.iter().zip(&files) {
+        if file.symlink_metadata().is_ok() && !indexed.iter().any(|p| p == path) {
+            // E.g. the user recreated the old name of a staged rename. Restoring
+            // that name would overwrite a separate unversioned file.
+            return Err(tf!("Cannot overwrite unversioned file {path}.", path = file.display()));
+        }
+    }
+
+    let source = format!("--source={}", against.rev);
+    entries(&["restore", &source, "--staged", "--worktree", "--no-recurse-submodules", "--"])?;
+    Ok(files)
+}
+
 /// The text a group rule looks in: the worktree copy, or the one in `against` for a
 /// deleted file. `None` for folders, binary files and files over 1 MB.
 pub fn text(dir: &Path, change: &Change, against: &Against) -> Option<String> {
@@ -743,6 +814,97 @@ mod tests {
     fn sh(dir: &Path, args: &[&str]) {
         let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn revert_only_the_selected_file_in_its_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        for name in ["A[1].kt", "A1.kt", "Old.kt", "Gone.kt"] {
+            std::fs::write(repo.join(name), format!("original {name}\n")).unwrap();
+        }
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-qm", "initial"]);
+        let checkout = tmp.path().join("checkout");
+        sh(&repo, &["worktree", "add", "-qb", "feature", checkout.to_str().unwrap()]);
+        let wt = worktrees(&repo).unwrap().into_iter().find(|w| !w.main).unwrap();
+        let dir = &wt.path;
+        std::fs::write(dir.join("A[1].kt"), "staged\n").unwrap();
+        std::fs::write(dir.join("A1.kt"), "unrelated staged\n").unwrap();
+        std::fs::write(dir.join("New.kt"), "new\n").unwrap();
+        sh(dir, &["add", "."]);
+        std::fs::write(dir.join("A[1].kt"), "unstaged\n").unwrap();
+        std::fs::remove_file(dir.join("Gone.kt")).unwrap();
+        sh(dir, &["mv", "Old.kt", "Renamed.kt"]);
+        std::fs::write(dir.join("Untracked.kt"), "untracked\n").unwrap();
+        let c = changes(&wt, resolve(dir, &Base::Head).unwrap()).unwrap();
+        for name in ["A[1].kt", "Gone.kt", "New.kt", "Renamed.kt"] {
+            let change = c.files.iter().find(|c| c.path == name).unwrap();
+            revert_file(dir, change, &c.against).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("A[1].kt")).unwrap(), "original A[1].kt\n");
+        assert_eq!(std::fs::read_to_string(dir.join("Gone.kt")).unwrap(), "original Gone.kt\n");
+        assert_eq!(std::fs::read_to_string(dir.join("Old.kt")).unwrap(), "original Old.kt\n");
+        assert!(!dir.join("Renamed.kt").exists());
+        assert!(!dir.join("New.kt").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("A1.kt")).unwrap(), "unrelated staged\n");
+        assert_eq!(run(dir, &["diff", "--cached", "--name-only"]).unwrap().trim(), "A1.kt");
+        assert!(revert_file(dir, &c.unversioned[0], &c.against).is_err());
+        assert!(dir.join("Untracked.kt").exists());
+        assert!(file_statuses(&repo, &repo).unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn revert_uses_the_displayed_comparison_base_without_rewriting_commits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        sh(dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("App.kt"), "base\n").unwrap();
+        sh(dir, &["add", "."]);
+        sh(dir, &["commit", "-qm", "base"]);
+        sh(dir, &["switch", "-qc", "feature"]);
+        std::fs::write(dir.join("App.kt"), "committed feature\n").unwrap();
+        sh(dir, &["commit", "-qam", "feature"]);
+        let head = rev(dir, "HEAD").unwrap();
+        let wt = &worktrees(dir).unwrap()[0];
+        let c = changes(wt, resolve(dir, &Base::Branch("main".into())).unwrap()).unwrap();
+        revert_file(dir, &c.files[0], &c.against).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("App.kt")).unwrap(), "base\n");
+        assert_eq!(run(dir, &["show", ":App.kt"]).unwrap(), "base\n");
+        assert_eq!(rev(dir, "HEAD").as_deref(), Some(head.as_str()));
+        assert!(changes(wt, c.against).unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn revert_refuses_to_overwrite_a_recreated_untracked_rename_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        sh(dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("Old.kt"), "original\n").unwrap();
+        sh(dir, &["add", "."]);
+        sh(dir, &["commit", "-qm", "initial"]);
+        sh(dir, &["mv", "Old.kt", "New.kt"]);
+        std::fs::write(dir.join("Old.kt"), "precious untracked file\n").unwrap();
+        let c = changes(&worktrees(dir).unwrap()[0], Against::default()).unwrap();
+        assert_eq!(c.files[0].status, Status::Renamed);
+        assert!(revert_file(dir, &c.files[0], &c.against).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("Old.kt")).unwrap(), "precious untracked file\n");
+        assert_eq!(std::fs::read_to_string(dir.join("New.kt")).unwrap(), "original\n");
+    }
+
+    #[test]
+    fn staged_file_can_be_reverted_even_before_the_first_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        sh(dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("App.kt"), "new\n").unwrap();
+        sh(dir, &["add", "."]);
+        let c = changes(&worktrees(dir).unwrap()[0], resolve(dir, &Base::Head).unwrap()).unwrap();
+        revert_file(dir, &c.files[0], &c.against).unwrap();
+        assert!(!dir.join("App.kt").exists());
+        assert!(file_statuses(dir, dir).unwrap().files.is_empty());
     }
 
     #[test]
