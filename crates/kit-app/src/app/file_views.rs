@@ -311,6 +311,7 @@ impl KitApp {
                             statuses.files.extend(repo_status.files);
                             statuses.original_paths.extend(repo_status.original_paths);
                             statuses.folder_counts.extend(repo_status.folder_counts);
+                            statuses.changed_folders.extend(repo_status.changed_folders);
                         }
                         Err(error) => errors.push(format!("{}: {error}", repo.display())),
                     }
@@ -503,6 +504,56 @@ mod tests {
         assert_eq!(tooltip.name.as_str(), "very-long-repository-name");
         assert_eq!(tooltip.path.as_str(), path.to_str().unwrap());
         assert_eq!(tooltip.branch.as_str(), "feature/a-long-branch-name");
+    }
+
+    #[gpui_kit::test]
+    fn folders_below_the_top_level_mark_their_changes_without_a_count(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestQueryExt as _;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let changed = root.join("module/src/deep/App.kt");
+        let quiet = root.join("module/quiet/Still.kt");
+        for file in [&changed, &quiet] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "class Base\n").unwrap();
+        }
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root)
+            .args(["-c", "user.name=Test", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args).status().unwrap().success());
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write(&changed, "class Changed\n").unwrap();
+        let project = crate::project::Project::folder(root.clone());
+        let (window, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::themes::Catalog::reload(cx);
+            crate::bind_keys(cx);
+            cx.set_global(crate::Projects::default());
+            gpui_kit::open_window(WindowOptions { window_bounds: Some(WindowBounds::centered(None, size(px(1000.), px(650.)), cx)), ..Default::default() }, cx,
+                |window, cx| cx.new(|cx| KitApp::new(project, window, cx))).unwrap()
+        });
+        cx.run_until_parked();
+        let marked = |name: &str| tf!("{name}, contains changes", name = name);
+        cx.update_window(window, |_, window, cx| {
+            let tree = view.read(cx).tree_state.clone();
+            for file in ["module/src/deep/App.kt", "module/quiet/Still.kt"] {
+                tree.update(cx, |tree, cx| tree.reveal_item(&SharedString::from(file), ScrollStrategy::Nearest, cx));
+            }
+            window.render_frame(cx);
+            assert!(window.try_find_by_label(&marked("src/deep")).is_some());
+            assert!(window.try_find_by_label(&marked("quiet")).is_none());
+            assert!(window.try_find_by_label(&marked("module")).is_none());
+            assert_eq!(window.find_all(("folder-change-count", 0usize)).len(), 1);
+            assert!((1..8usize).all(|ix| window.try_find(("folder-change-count", ix)).is_none()));
+        }).unwrap();
+        // Every row in All Changed Files holds a change, so none of them is marked.
+        cx.update(|cx| view.update(cx, |this, cx| this.set_file_view(FileView::Changed, cx)));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find_by_label(&marked("src/deep")).is_none());
+        }).unwrap();
     }
 
     #[gpui_kit::test]

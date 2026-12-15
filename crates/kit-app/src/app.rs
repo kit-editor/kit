@@ -821,6 +821,9 @@ impl KitApp {
             let change_detail = folder_changes.map(file_views::folder_change_breakdown);
             let repo = repo_rows.get(&item.id);
             let folder_path = root.as_deref().and_then(|root| file_views::folder_path(root, &item.id));
+            // Deeper folders carry the accent alone; only top-level rows count their files.
+            let holds_changes = project_view && file.is_none()
+                && (folder_changes.is_some() || folder_path.as_ref().is_some_and(|path| statuses.changed_folders.contains(path)));
             let checkout_label = folder_path.as_ref().and_then(|path| checkout_labels.get(path));
             let root_tooltip = if entry.is_root() || repo.is_some() || checkout_label.is_some() || folder_changes.is_some() {
                 folder_path.as_ref().map(|path| {
@@ -850,6 +853,7 @@ impl KitApp {
                     let total = file_views::changed_file_count_label(changes.total());
                     row.accessibility_label(format!("{}, {total}, {detail}", item.label))
                 })
+                .when(holds_changes && folder_changes.is_none(), |row| row.accessibility_label(tf!("{name}, contains changes", name = item.label)))
                 .when_some(row, |el, row| {
                     let drag = RowDrag::new(view.downgrade(), Surface::Sidebar, row, item.label.clone());
                     let el = drag.source(el);
@@ -867,7 +871,7 @@ impl KitApp {
                 .pl(px(14.) * entry.depth() + px(4.))
                 .child(h_flex().w_full().gap_2().overflow_hidden()
                     .child(icon).child(div().flex_1().min_w_0().truncate()
-                        .when(project_view && folder_changes.is_some() && !selected, |label| label.text_color(cx.theme().primary))
+                        .when(holds_changes && !selected, |label| label.text_color(cx.theme().primary))
                         .when_some(status, |label, status| label.text_color(git_view::status_color(status, cx)))
                         .when(status == Some(crate::git::Status::Deleted), |label| label.line_through())
                         .child(label))

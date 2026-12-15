@@ -191,6 +191,7 @@ static NL: &[(&str, &str)] = &[
     ("{n} new", "{n} nieuw"),
     ("{n} changed", "{n} gewijzigd"),
     ("{n} removed", "{n} verwijderd"),
+    ("{name}, contains changes", "{name}, bevat wijzigingen"),
     ("Select opened file", "Selecteer geopend bestand"),
     ("Expand selected", "Selectie uitklappen"),
     ("Collapse all", "Alles inklappen"),

@@ -5,7 +5,7 @@
 //!
 //! Every function blocks; call them on the background executor.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -459,6 +459,8 @@ pub struct TreeStatuses {
     pub original_paths: HashMap<PathBuf, String>,
     /// Changed files in the checkout (or opened subfolder) and each direct child folder.
     pub folder_counts: HashMap<PathBuf, FolderChanges>,
+    /// Every folder below the checkout that holds a change, at any depth.
+    pub changed_folders: HashSet<PathBuf>,
 }
 
 impl TreeStatuses {
@@ -489,6 +491,12 @@ fn parse_file_statuses(dir: &Path, project_root: &Path, out: &str) -> TreeStatus
     let mut files = HashMap::new();
     let mut original_paths = HashMap::new();
     let mut moved_out = Vec::new();
+    let mut changed_folders = HashSet::new();
+    let mut mark_folders = |file: &Path| {
+        for folder in file.ancestors().skip(1).take_while(|folder| !folder.as_os_str().is_empty()) {
+            if !changed_folders.insert(dir.join(folder)) { break; }
+        }
+    };
     let mut entries = out.split_terminator('\0');
     while let Some(entry) = entries.next() {
         let Some(code) = entry.get(..2) else { continue };
@@ -506,8 +514,10 @@ fn parse_file_statuses(dir: &Path, project_root: &Path, out: &str) -> TreeStatus
             _ => Status::Modified,
         };
         let path = Path::new(path);
+        mark_folders(path);
         if code.contains('R') && let Some(old) = original {
             original_paths.insert(dir.join(path), old.to_string_lossy().into_owned());
+            mark_folders(old);
         }
         // A staged deletion and its untracked replacement share one badge entry:
         // keep the tracked Git change in the summary and the live file's colour in the tree.
@@ -541,7 +551,7 @@ fn parse_file_statuses(dir: &Path, project_root: &Path, out: &str) -> TreeStatus
     let root = dir.join(scope);
     let mut folder_counts: HashMap<_, _> = folders.into_iter().map(|(name, count)| (root.join(name), count)).collect();
     folder_counts.insert(root, total);
-    TreeStatuses { files, original_paths, folder_counts }
+    TreeStatuses { files, original_paths, folder_counts, changed_folders }
 }
 
 fn top_folder(relative_file: &Path) -> Option<&std::ffi::OsStr> {
@@ -1059,6 +1069,15 @@ mod tests {
         assert_eq!(statuses.change(root, &root.join("new name.kt")).unwrap().old_path.as_deref(), Some("old name.kt"));
         assert_eq!(statuses.folder_counts[root], FolderChanges { added: 2, modified: 2, removed: 1 });
         assert_eq!(statuses.folder_counts[&root.join("src")], FolderChanges { added: 1, ..Default::default() });
+        assert_eq!(statuses.changed_folders, [root.join("src")].into());
+    }
+
+    #[test]
+    fn changed_folders_reach_every_depth_and_both_sides_of_a_move() {
+        let root = Path::new("/repo");
+        let statuses = parse_file_statuses(root, root, " M api/src/main/A.kt\0R  web/new/B.kt\0web/old/B.kt\0?? top.txt\0");
+        let expected = ["api", "api/src", "api/src/main", "web", "web/new", "web/old"].map(|folder| root.join(folder));
+        assert_eq!(statuses.changed_folders, expected.into());
     }
 
     #[test]
